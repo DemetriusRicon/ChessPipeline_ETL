@@ -64,9 +64,13 @@ def lichess_etl_dag():
         (ISO 8601 strings). If not provided (scheduled runs), the default period is the previous week
         relative to the DAG's logical execution date.
         """
+        import time
         from extractors.lichess_extractor import LichessExtractor
         from loaders.parquet_loader import save_games, LICHESS_SCHEMA
         from utils.validation import resolve_period
+
+        logger.info("Aguardando 90 segundos antes de iniciar a extração do Lichess...")
+        time.sleep(90)
 
         username = (
             token_info.get("username")

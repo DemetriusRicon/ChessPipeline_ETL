@@ -57,8 +57,8 @@ validated AS (
         -- Duração total da partida em segundos
         CASE
             WHEN last_move_at IS NOT NULL AND created_at IS NOT NULL
-            THEN EPOCH(CAST(last_move_at AS TIMESTAMPTZ)) -
-                 EPOCH(CAST(created_at   AS TIMESTAMPTZ))
+            THEN EXTRACT(EPOCH FROM CAST(last_move_at AS TIMESTAMPTZ)) -
+                 EXTRACT(EPOCH FROM CAST(created_at   AS TIMESTAMPTZ))
             ELSE NULL
         END AS game_duration_secs
 
@@ -67,8 +67,8 @@ validated AS (
     -- Filtro de qualidade: game_id obrigatório
     WHERE game_id IS NOT NULL
     
-      AND created_at >= '2022-01-01'::timestamptz
-      AND created_at < ('2026-06-17'::timestamptz + interval '1 day')
+      AND created_at >= '2025-01-01'::timestamptz
+      AND created_at < ('2025-12-31'::timestamptz + interval '1 day')
     
 ),
 

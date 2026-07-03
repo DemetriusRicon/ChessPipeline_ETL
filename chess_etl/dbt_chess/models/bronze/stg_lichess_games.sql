@@ -65,8 +65,8 @@ validated AS (
         -- Duração total da partida em segundos
         CASE
             WHEN last_move_at IS NOT NULL AND created_at IS NOT NULL
-            THEN EPOCH(CAST(last_move_at AS TIMESTAMPTZ)) -
-                 EPOCH(CAST(created_at   AS TIMESTAMPTZ))
+            THEN EXTRACT(EPOCH FROM CAST(last_move_at AS TIMESTAMPTZ)) -
+                 EXTRACT(EPOCH FROM CAST(created_at   AS TIMESTAMPTZ))
             ELSE NULL
         END AS game_duration_secs
 

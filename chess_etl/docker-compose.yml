@@ -25,6 +25,7 @@ x-airflow-common: &airflow-common
     - ./dags:/opt/airflow/dags
     - ./src:/opt/airflow/src
     - ./dbt_chess:/opt/airflow/dbt_chess
+    - ./dbt_chess_postgres:/opt/airflow/dbt_chess_postgres
     - ./data:/opt/airflow/data
     - ./logs:/opt/airflow/logs
   depends_on:

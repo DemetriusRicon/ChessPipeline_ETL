@@ -16,7 +16,6 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from extractors.lichess_extractor import (
     LichessExtractor,
-    MOCK_TOKEN,
     _normalize_game,
     _resolve_lichess_token,
 )
@@ -25,11 +24,11 @@ from extractors.lichess_extractor import (
 # ─── Testes do Token Resolver ─────────────────────────────────────────────────
 
 class TestTokenResolver:
-    def test_returns_mock_when_no_env(self):
+    def test_raises_value_error_when_no_token(self):
         with patch.dict("os.environ", {"LICHESS_API_TOKEN": ""}, clear=False):
             with patch("extractors.lichess_extractor.Variable", side_effect=ImportError):
-                token = _resolve_lichess_token()
-        assert token == MOCK_TOKEN
+                with pytest.raises(ValueError, match="Token Lichess não configurado"):
+                    _resolve_lichess_token()
 
     def test_returns_env_token_when_set(self):
         with patch.dict("os.environ", {"LICHESS_API_TOKEN": "real_token_123"}, clear=False):
@@ -96,38 +95,37 @@ class TestNormalizeLichessGame:
 
 # ─── Testes do Extractor (modo mock) ─────────────────────────────────────────
 
-class TestLichessExtractorMockMode:
-    def test_is_mock_when_no_token(self):
-        with patch("extractors.lichess_extractor._resolve_lichess_token", return_value=MOCK_TOKEN):
-            extractor = LichessExtractor(username="Demetrius01")
-        assert extractor.is_using_mock_token is True
+class TestLichessExtractor:
+    @patch("extractors.lichess_extractor._resolve_lichess_token", return_value="fake_token_123")
+    def test_initialization(self, mock_resolve_token):
+        extractor = LichessExtractor(username="Demetrius01")
+        assert extractor.username == "Demetrius01"
+        assert extractor._token == "fake_token_123"
+        assert extractor._client.extra_headers.get("Authorization") == "Bearer fake_token_123"
 
-    def test_mock_dataframe_has_expected_columns(self):
-        with patch("extractors.lichess_extractor._resolve_lichess_token", return_value=MOCK_TOKEN):
-            extractor = LichessExtractor(username="Demetrius01")
-        df = extractor._mock_dataframe()
-
-        expected_cols = {
-            "game_id", "rated", "variant", "speed", "perf",
-            "created_at", "last_move_at", "status",
-            "white_id", "white_rating", "white_result",
-            "black_id", "black_rating", "black_result",
-            "moves", "clock_initial", "clock_increment", "ingestion_ts",
-        }
-        assert expected_cols.issubset(set(df.columns))
-
-    def test_extract_games_returns_mock_df(self):
-        with patch("extractors.lichess_extractor._resolve_lichess_token", return_value=MOCK_TOKEN):
-            extractor = LichessExtractor(username="Demetrius01")
-        df = extractor.extract_games()
-
-        assert not df.empty
-        assert len(df) == 2
-        assert df["game_id"].iloc[0] == "mock_game_001"
-
-    def test_mock_game_usernames(self):
-        with patch("extractors.lichess_extractor._resolve_lichess_token", return_value=MOCK_TOKEN):
-            extractor = LichessExtractor(username="Demetrius01")
-        df = extractor.extract_games()
-
-        assert "demetrius01" in df["white_id"].values or "demetrius01" in df["black_id"].values
+    @patch("extractors.lichess_extractor._resolve_lichess_token", return_value="fake_token_123")
+    def test_extract_games_success(self, mock_resolve_token):
+        extractor = LichessExtractor(username="Demetrius01")
+        
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.iter_lines.return_value = [
+            b'{"id":"game_1","rated":true,"variant":"standard","speed":"blitz","perf":"blitz","createdAt":1710000000000,"lastMoveAt":1710003600000,"status":"mate","winner":"white","players":{"white":{"user":{"id":"demetrius01"},"rating":1500},"black":{"user":{"id":"opponent"},"rating":1480}},"moves":"e4 e5 Nf3","clock":{"initial":180,"increment":2}}',
+            b'{"id":"game_2","rated":false,"variant":"standard","speed":"bullet","perf":"bullet","createdAt":1710010000000,"lastMoveAt":1710011000000,"status":"resign","winner":"black","players":{"white":{"user":{"id":"opponent2"},"rating":1600},"black":{"user":{"id":"demetrius01"},"rating":1505}},"moves":"d4 d5 c4 e6","clock":{"initial":60,"increment":0}}'
+        ]
+        
+        with patch.object(extractor._client, "stream_get") as mock_stream_get:
+            mock_stream_get.return_value.__enter__.return_value = mock_response
+            
+            df = extractor.extract_games(max_games=2)
+            
+            assert not df.empty
+            assert len(df) == 2
+            assert df["game_id"].iloc[0] == "game_1"
+            assert df["game_id"].iloc[1] == "game_2"
+            assert df["white_rating"].iloc[0] == 1500
+            assert df["black_rating"].iloc[1] == 1505
+            assert df["white_result"].iloc[0] == "win"
+            assert df["black_result"].iloc[1] == "win"
+            assert df["rated"].iloc[0] is True
+            assert df["rated"].iloc[1] is False

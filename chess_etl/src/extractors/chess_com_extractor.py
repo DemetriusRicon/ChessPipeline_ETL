@@ -1,8 +1,8 @@
 """
-Extractor para a Chess.com PubAPI.
+Extractor para a Chess.com com PubAPI.
 
 Fluxo de extração:
-  1. get_archives(username) → lista de URLs mensais
+  1. get_archives(username) → lista de URLs mensais do usuario
   2. Para cada URL mensal → extract_monthly_games(url)
   3. Normaliza cada partida para o schema Bronze
 
@@ -10,8 +10,7 @@ Conformidade:
   - User-Agent obrigatório (AntiGravity-ExportTool/1.0)
   - HTTP/2 + gzip
   - ETag / Last-Modified → cache condicional
-  - Logging de headers CDN (HIT/MISS/EXPIRED/REVALIDATED)
-  - Sem paralelismo (serial por IP)
+
 """
 
 from __future__ import annotations
@@ -61,16 +60,6 @@ def _normalize_game(raw: dict, source_month: str) -> dict:
 
 
 class ChessComExtractor:
-    """
-    Extrator de partidas da Chess.com PubAPI.
-
-    Exemplo de uso:
-        extractor = ChessComExtractor(username="demetriusricon")
-        for month_url in extractor.get_archives():
-            df = extractor.extract_monthly_games(month_url)
-            # salvar df em Parquet
-    """
-
     def __init__(self, username: str = "demetriusricon") -> None:
         self.username = username.lower()
         self._client = ChessHttpClient(base_url=CHESS_COM_BASE)

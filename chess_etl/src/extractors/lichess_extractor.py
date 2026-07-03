@@ -4,7 +4,6 @@ Extractor para a Lichess.org API.
 Estratégia de token (em ordem de prioridade):
   1. Airflow Variable 'lichess_api_token'  (produção)
   2. Variável de ambiente LICHESS_API_TOKEN  (desenvolvimento local)
-  3. Token mockado MOCK_LICHESS_TOKEN_REPLACE_ME  (testes sem credenciais)
 
 Fluxo de extração:
   - Streaming ND-JSON linha a linha (sem buffer total em memória)
@@ -29,22 +28,16 @@ logger = logging.getLogger(__name__)
 
 LICHESS_BASE = "https://lichess.org"
 
-# ─── Token Mock para testes ───────────────────────────────────────────────────
-MOCK_TOKEN = "MOCK_LICHESS_TOKEN_REPLACE_ME"
-
-
 def _resolve_lichess_token() -> str:
     """
-    Resolve o token Lichess com fallback em três camadas:
-      1. Airflow Variable 'lichess_api_token'
-      2. Variável de ambiente LICHESS_API_TOKEN
-      3. Token mockado (MOCK_LICHESS_TOKEN_REPLACE_ME)
+    Resolve o token Lichess a partir da Airflow Variable 'lichess_api_token'.
+    Caso falhe ou não esteja disponível, tenta ler a variável de ambiente LICHESS_API_TOKEN.
     """
     # Camada 1 — Airflow Variable (produção)
     try:
         from airflow.models import Variable
         token = Variable.get("lichess_api_token", default_var=None)
-        if token and token != MOCK_TOKEN:
+        if token:
             logger.info("Token Lichess carregado via Airflow Variable.")
             return token
     except ImportError:
@@ -54,17 +47,14 @@ def _resolve_lichess_token() -> str:
 
     # Camada 2 — Variável de ambiente
     env_token = os.getenv("LICHESS_API_TOKEN", "").strip()
-    if env_token and env_token != MOCK_TOKEN:
+    if env_token:
         logger.info("Token Lichess carregado via variável de ambiente.")
         return env_token
 
-    # Camada 3 — Mock (desenvolvimento/testes)
-    logger.warning(
-        "⚠️  Usando token MOCKADO para Lichess. "
-        "Defina LICHESS_API_TOKEN ou configure a Airflow Variable 'lichess_api_token' "
-        "para usar a API real."
+    raise ValueError(
+        "Token Lichess não configurado. "
+        "Defina a Airflow Variable 'lichess_api_token' ou a variável de ambiente 'LICHESS_API_TOKEN'."
     )
-    return MOCK_TOKEN
 
 
 def _normalize_game(raw: dict) -> dict:
@@ -120,7 +110,6 @@ class LichessExtractor:
     O token é resolvido automaticamente:
       - Em produção (Airflow): via Variable 'lichess_api_token'
       - Em desenvolvimento: via env LICHESS_API_TOKEN
-      - Em testes: token mockado MOCK_LICHESS_TOKEN_REPLACE_ME
 
     Exemplo de uso:
         extractor = LichessExtractor(username="Demetrius01")
@@ -130,23 +119,13 @@ class LichessExtractor:
     def __init__(self, username: str = "Demetrius01") -> None:
         self.username = username
         self._token = _resolve_lichess_token()
-        self._is_mock = self._token == MOCK_TOKEN
 
-        auth_header = (
-            {}
-            if self._is_mock
-            else {"Authorization": f"Bearer {self._token}"}
-        )
+        auth_header = {"Authorization": f"Bearer {self._token}"}
 
         self._client = ChessHttpClient(
             base_url=LICHESS_BASE,
             extra_headers=auth_header,
         )
-
-    @property
-    def is_using_mock_token(self) -> bool:
-        """True se o extrator está operando com token mockado."""
-        return self._is_mock
 
     # ── Stream de partidas ────────────────────────────────────────────────────
     def _stream_games(
@@ -178,7 +157,6 @@ class LichessExtractor:
                     except json.JSONDecodeError as exc:
                         logger.warning("Linha ND-JSON inválida ignorada: %s | %s", line[:100], exc)
 
-    # ── Extração com normalização ─────────────────────────────────────────────
     def extract_games(
         self,
         max_games: int = 0,
@@ -197,11 +175,7 @@ class LichessExtractor:
             perf_type: Filtro por categoria (bullet, blitz, rapid, classical).
             color: Filtro por cor ('white' | 'black').
         """
-        if self._is_mock:
-            logger.warning(
-                "Token mockado — retornando DataFrame de exemplo vazio. "
-            )
-            return self._mock_dataframe()
+
 
         params: dict = {"moves": "true", "clocks": "false", "opening": "false"}
         if max_games > 0:

@@ -56,8 +56,8 @@ validated AS (
     WHERE game_id IS NOT NULL
       AND (white_username IS NOT NULL OR black_username IS NOT NULL)
     
-      AND end_time >= '2026-06-23'::timestamptz
-      AND end_time < ('2026-06-30'::timestamptz + interval '1 day')
+      AND end_time >= '2025-01-01'::timestamptz
+      AND end_time < ('2025-12-31'::timestamptz + interval '1 day')
     
 ),
 

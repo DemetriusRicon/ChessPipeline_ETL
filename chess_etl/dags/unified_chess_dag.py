@@ -207,12 +207,8 @@ def unified_chess_etl_dag():
     @task(task_id="extract_stream_lichess")
     def extract_stream_lichess(**context) -> int:
         """Extrai partidas do Lichess para um período exato e salva em Parquet."""
-        import time
         from extractors.lichess_extractor import LichessExtractor
         from loaders.parquet_loader import save_games, LICHESS_SCHEMA
-
-        logger.info("Aguardando 90 segundos antes de iniciar a extração do Lichess...")
-        time.sleep(90)
 
         username = Variable.get("lichess_username", default_var="Demetrius01")
         bronze_path = Variable.get("bronze_base_path", default_var="/opt/airflow/data/bronze")

@@ -303,7 +303,8 @@ def unified_chess_etl_dag():
     lichess_load_pg = load_lichess_to_postgres(lichess_games_count)
     lichess_dbt_postgres = run_dbt_lichess_postgres(lichess_games_count)
     
-    lichess_games_count >> lichess_load_pg >> lichess_dbt_postgres
+    #lichess_games_count >> lichess_load_pg >> lichess_dbt_postgres
+    lichess_load_pg >> lichess_dbt_postgres
 
 
 unified_chess_etl_dag()

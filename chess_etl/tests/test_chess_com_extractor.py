@@ -1,14 +1,10 @@
-"""
-Testes unitários — Chess.com Extractor
-Usa mock HTTP para evitar chamadas reais à API.
-"""
-
 from __future__ import annotations
 
 import json
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from datetime import datetime
 
 import pytest
 
@@ -81,13 +77,14 @@ class TestNormalizeGame:
         result = _normalize_game(raw, "2025-01")
 
         assert result["game_id"] == "111"
-        assert result["white_username"] == "demetriusricon"
-        assert result["white_rating"] == 1200
-        assert result["white_result"] == "win"
-        assert result["black_username"] == "opponent1"
-        assert result["rated"] is True
-        assert result["time_class"] == "blitz"
         assert result["source_month"] == "2025-01"
+        assert "raw_json" in result
+        
+        parsed_raw = json.loads(result["raw_json"])
+        assert parsed_raw["white"]["username"] == "demetriusricon"
+        assert parsed_raw["black"]["username"] == "opponent1"
+        assert parsed_raw["rated"] is True
+        assert parsed_raw["time_class"] == "blitz"
 
     def test_normalize_missing_end_time(self):
         raw = {**MOCK_GAMES["games"][0], "end_time": None}
@@ -136,9 +133,9 @@ class TestChessComExtractor:
         assert not df.empty
         assert len(df) == 2
         assert "game_id" in df.columns
-        assert "white_username" in df.columns
-        assert "black_username" in df.columns
-        assert df["rated"].dtype == bool
+        assert "raw_json" in df.columns
+        assert "end_time" in df.columns
+        assert "source_month" in df.columns
 
     @patch("extractors.chess_com_extractor.ChessHttpClient")
     def test_extract_returns_empty_on_304(self, MockClient):

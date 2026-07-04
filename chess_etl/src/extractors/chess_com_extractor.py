@@ -15,6 +15,7 @@ Conformidade:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from datetime import datetime, timezone
@@ -32,28 +33,12 @@ CHESS_COM_BASE = "https://api.chess.com"
 
 def _normalize_game(raw: dict, source_month: str) -> dict:
     """
-    Normaliza um objeto de partida da Chess.com para o schema Bronze.
+    Prepara o objeto de partida Chess.com para o schema Bronze salvando o payload bruto.
     """
-    white = raw.get("white", {})
-    black = raw.get("black", {})
-
     return {
         "game_id": raw.get("url", "").split("/")[-1],
-        "url": raw.get("url"),
-        "pgn": raw.get("pgn"),
-        "time_control": raw.get("time_control"),
-        "end_time": datetime.fromtimestamp(raw["end_time"], tz=timezone.utc)
-        if raw.get("end_time")
-        else None,
-        "rated": raw.get("rated", False),
-        "time_class": raw.get("time_class"),
-        "rules": raw.get("rules", "chess"),
-        "white_username": white.get("username"),
-        "white_rating": white.get("rating"),
-        "white_result": white.get("result"),
-        "black_username": black.get("username"),
-        "black_rating": black.get("rating"),
-        "black_result": black.get("result"),
+        "raw_json": json.dumps(raw),
+        "end_time": datetime.fromtimestamp(raw["end_time"], tz=timezone.utc) if raw.get("end_time") else None,
         "ingestion_ts": datetime.now(tz=timezone.utc),
         "source_month": source_month,
     }
@@ -139,16 +124,6 @@ class ChessComExtractor:
 
         records = [_normalize_game(g, source_month) for g in games_raw]
         df = pd.DataFrame(records)
-
-        # Cast de tipos explícito para consistência
-        df["rated"] = df["rated"].astype(bool)
-        df["white_rating"] = pd.to_numeric(df["white_rating"], errors="coerce").astype(
-            "Int64"
-        )
-        df["black_rating"] = pd.to_numeric(df["black_rating"], errors="coerce").astype(
-            "Int64"
-        )
-
         return df
 
     # ── Extração Completa (generator por mês) ────────────────────────────────

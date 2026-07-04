@@ -59,46 +59,11 @@ def _resolve_lichess_token() -> str:
 
 def _normalize_game(raw: dict) -> dict:
     """
-    Normaliza um objeto de partida Lichess (ND-JSON) para o schema Bronze.
+    Prepara o objeto de partida Lichess (ND-JSON) para o schema Bronze salvando o payload bruto.
     """
-    players = raw.get("players", {})
-    white = players.get("white", {})
-    black = players.get("black", {})
-    clock = raw.get("clock", {})
-
-    # Determina resultado a partir de 'winner'
-    winner = raw.get("winner")  # 'white', 'black' ou None (draw)
-
-    def result_for(color: str) -> str:
-        if winner is None:
-            return "draw"
-        return "win" if winner == color else "loss"
-
-    created_at_ms = raw.get("createdAt")
-    last_move_at_ms = raw.get("lastMoveAt")
-
     return {
         "game_id": raw.get("id"),
-        "rated": raw.get("rated", False),
-        "variant": raw.get("variant", "standard"),
-        "speed": raw.get("speed"),
-        "perf": raw.get("perf"),
-        "created_at": datetime.fromtimestamp(created_at_ms / 1000, tz=timezone.utc)
-        if created_at_ms
-        else None,
-        "last_move_at": datetime.fromtimestamp(last_move_at_ms / 1000, tz=timezone.utc)
-        if last_move_at_ms
-        else None,
-        "status": raw.get("status"),
-        "white_id": white.get("user", {}).get("id"),
-        "white_rating": white.get("rating"),
-        "white_result": result_for("white"),
-        "black_id": black.get("user", {}).get("id"),
-        "black_rating": black.get("rating"),
-        "black_result": result_for("black"),
-        "moves": raw.get("moves", ""),
-        "clock_initial": clock.get("initial"),
-        "clock_increment": clock.get("increment"),
+        "raw_json": json.dumps(raw),
         "ingestion_ts": datetime.now(tz=timezone.utc),
     }
 
@@ -142,8 +107,7 @@ class LichessExtractor:
         with lichess_limiter.acquire():
             with self._client.stream_get(url, params=params, extra_headers=headers) as response:
                 if response.status_code == 429:
-                    logger.warning("429 Rate Limit Lichess — aguardando 60s...")
-                    lichess_limiter.backoff(60)
+                    logger.warning("429 Rate Limit Lichess — falha na extração.")
                     raise RateLimitError("Rate limit Lichess")
 
                 response.raise_for_status()
@@ -166,7 +130,7 @@ class LichessExtractor:
         color: str | None = None,
     ) -> pd.DataFrame:
         """
-        Extrai partidas do usuário via stream ND-JSON e retorna DataFrame Bronze.
+        Extrai partidas do usuário via stream ND-JSON e retorna DataFrame Bronze com JSON bruto.
 
         Args:
             max_games: Limite de partidas (0 = sem limite).
@@ -203,12 +167,6 @@ class LichessExtractor:
             return pd.DataFrame()
 
         df = pd.DataFrame(records)
-        df["rated"] = df["rated"].astype(bool)
-        df["white_rating"] = pd.to_numeric(df["white_rating"], errors="coerce").astype("Int64")
-        df["black_rating"] = pd.to_numeric(df["black_rating"], errors="coerce").astype("Int64")
-        df["clock_initial"] = pd.to_numeric(df["clock_initial"], errors="coerce").astype("Int64")
-        df["clock_increment"] = pd.to_numeric(df["clock_increment"], errors="coerce").astype("Int64")
-
         return df
 
     def close(self) -> None:

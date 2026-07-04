@@ -140,8 +140,7 @@ class ChessHttpClient:
             return None
 
         if response.status_code == 429:
-            logger.warning("429 Rate Limit — aguardando %ds...", RATE_LIMIT_BACKOFF_SECONDS)
-            time.sleep(RATE_LIMIT_BACKOFF_SECONDS)
+            logger.error("429 Rate Limit — falha imediata para delegação ao retry do Airflow: %s", url)
             raise RateLimitError(f"Rate limit atingido para {url}")
 
         if response.status_code == 410:

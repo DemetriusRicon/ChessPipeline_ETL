@@ -24,41 +24,15 @@ logger = logging.getLogger(__name__)
 
 CHESS_COM_SCHEMA = pa.schema([
     pa.field("game_id", pa.string()),
-    pa.field("url", pa.string()),
-    pa.field("pgn", pa.string()),
-    pa.field("time_control", pa.string()),
+    pa.field("raw_json", pa.string()),
     pa.field("end_time", pa.timestamp("us", tz="UTC")),
-    pa.field("rated", pa.bool_()),
-    pa.field("time_class", pa.string()),
-    pa.field("rules", pa.string()),
-    pa.field("white_username", pa.string()),
-    pa.field("white_rating", pa.int64()),
-    pa.field("white_result", pa.string()),
-    pa.field("black_username", pa.string()),
-    pa.field("black_rating", pa.int64()),
-    pa.field("black_result", pa.string()),
     pa.field("ingestion_ts", pa.timestamp("us", tz="UTC")),
     pa.field("source_month", pa.string()),
 ])
 
 LICHESS_SCHEMA = pa.schema([
     pa.field("game_id", pa.string()),
-    pa.field("rated", pa.bool_()),
-    pa.field("variant", pa.string()),
-    pa.field("speed", pa.string()),
-    pa.field("perf", pa.string()),
-    pa.field("created_at", pa.timestamp("us", tz="UTC")),
-    pa.field("last_move_at", pa.timestamp("us", tz="UTC")),
-    pa.field("status", pa.string()),
-    pa.field("white_id", pa.string()),
-    pa.field("white_rating", pa.int64()),
-    pa.field("white_result", pa.string()),
-    pa.field("black_id", pa.string()),
-    pa.field("black_rating", pa.int64()),
-    pa.field("black_result", pa.string()),
-    pa.field("moves", pa.string()),
-    pa.field("clock_initial", pa.int64()),
-    pa.field("clock_increment", pa.int64()),
+    pa.field("raw_json", pa.string()),
     pa.field("ingestion_ts", pa.timestamp("us", tz="UTC")),
 ])
 
@@ -117,17 +91,29 @@ def save_games(
     table = _df_to_arrow_table(df, schema)
 
     if out_path.exists():
-        existing = pq.read_table(str(out_path))
-        combined = pa.concat_tables([existing, table])
-        combined_df = combined.to_pandas().drop_duplicates(
-            subset=["game_id"]
-        )
-        table = _df_to_arrow_table(combined_df, schema)
-        logger.info(
-            "Append em %s (%d registros únicos)",
-            out_path,
-            len(combined_df),
-        )
+        try:
+            existing = pq.read_table(str(out_path))
+            combined = pa.concat_tables([existing, table])
+            combined_df = combined.to_pandas().drop_duplicates(
+                subset=["game_id"]
+            )
+            table = _df_to_arrow_table(combined_df, schema)
+            logger.info(
+                "Append em %s (%d registros únicos)",
+                out_path,
+                len(combined_df),
+            )
+        except Exception as exc:
+            logger.warning(
+                "Não foi possível fazer append devido a conflito de schema (%s). "
+                "Sobrescrevendo arquivo com o novo schema.",
+                exc,
+            )
+            logger.info(
+                "Criando %s (%d registros)",
+                out_path,
+                len(df),
+            )
     else:
         logger.info(
             "Criando %s (%d registros)",

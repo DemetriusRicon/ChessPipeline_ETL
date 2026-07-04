@@ -1,11 +1,7 @@
-"""
-Testes unitários — Lichess Extractor
-Valida o token mock, normalização e DataFrame de saída.
-"""
-
 from __future__ import annotations
 
 import sys
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -13,6 +9,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+
+# Mock sys.modules for airflow if it doesn't exist to avoid import errors during testing
+mock_models = MagicMock()
+mock_variable = mock_models.Variable
+sys.modules["airflow"] = MagicMock()
+sys.modules["airflow.models"] = mock_models
 
 from extractors.lichess_extractor import (
     LichessExtractor,
@@ -26,22 +28,21 @@ from extractors.lichess_extractor import (
 class TestTokenResolver:
     def test_raises_value_error_when_no_token(self):
         with patch.dict("os.environ", {"LICHESS_API_TOKEN": ""}, clear=False):
-            with patch("extractors.lichess_extractor.Variable", side_effect=ImportError):
-                with pytest.raises(ValueError, match="Token Lichess não configurado"):
-                    _resolve_lichess_token()
+            # Simulate Variable.get raising Exception or returning None
+            mock_variable.get.return_value = None
+            with pytest.raises(ValueError, match="Token Lichess não configurado"):
+                _resolve_lichess_token()
 
     def test_returns_env_token_when_set(self):
         with patch.dict("os.environ", {"LICHESS_API_TOKEN": "real_token_123"}, clear=False):
-            with patch("extractors.lichess_extractor.Variable", side_effect=ImportError):
-                token = _resolve_lichess_token()
+            mock_variable.get.return_value = None
+            token = _resolve_lichess_token()
         assert token == "real_token_123"
 
     def test_airflow_variable_takes_priority(self):
-        mock_variable = MagicMock()
         mock_variable.get.return_value = "airflow_token_abc"
-        with patch("extractors.lichess_extractor.Variable", mock_variable):
-            with patch.dict("os.environ", {"LICHESS_API_TOKEN": "env_token"}, clear=False):
-                token = _resolve_lichess_token()
+        with patch.dict("os.environ", {"LICHESS_API_TOKEN": "env_token"}, clear=False):
+            token = _resolve_lichess_token()
         assert token == "airflow_token_abc"
 
 
@@ -69,28 +70,19 @@ class TestNormalizeLichessGame:
     def test_normalize_basic(self):
         result = _normalize_game(self.SAMPLE_RAW)
         assert result["game_id"] == "abcd1234"
-        assert result["variant"] == "standard"
-        assert result["speed"] == "blitz"
-        assert result["status"] == "mate"
-        assert result["white_id"] == "demetrius01"
-        assert result["white_rating"] == 1500
-        assert result["white_result"] == "win"
-        assert result["black_id"] == "opponent"
-        assert result["black_result"] == "loss"
-        assert result["clock_initial"] == 180
-        assert result["clock_increment"] == 2
-        assert result["moves"] == "e4 e5 Nf3"
-
-    def test_draw_result(self):
-        raw = {**self.SAMPLE_RAW, "winner": None, "status": "draw"}
-        result = _normalize_game(raw)
-        assert result["white_result"] == "draw"
-        assert result["black_result"] == "draw"
+        assert "raw_json" in result
+        
+        parsed_raw = json.loads(result["raw_json"])
+        assert parsed_raw["id"] == "abcd1234"
+        assert parsed_raw["variant"] == "standard"
+        assert parsed_raw["speed"] == "blitz"
+        assert parsed_raw["status"] == "mate"
+        assert parsed_raw["players"]["white"]["user"]["id"] == "demetrius01"
 
     def test_timestamps_converted(self):
         result = _normalize_game(self.SAMPLE_RAW)
-        assert isinstance(result["created_at"], datetime)
-        assert result["created_at"].tzinfo is not None
+        assert isinstance(result["ingestion_ts"], datetime)
+        assert result["ingestion_ts"].tzinfo is not None
 
 
 # ─── Testes do Extractor (modo mock) ─────────────────────────────────────────
@@ -101,7 +93,7 @@ class TestLichessExtractor:
         extractor = LichessExtractor(username="Demetrius01")
         assert extractor.username == "Demetrius01"
         assert extractor._token == "fake_token_123"
-        assert extractor._client.extra_headers.get("Authorization") == "Bearer fake_token_123"
+        assert extractor._client._client.headers.get("Authorization") == "Bearer fake_token_123"
 
     @patch("extractors.lichess_extractor._resolve_lichess_token", return_value="fake_token_123")
     def test_extract_games_success(self, mock_resolve_token):
@@ -123,9 +115,11 @@ class TestLichessExtractor:
             assert len(df) == 2
             assert df["game_id"].iloc[0] == "game_1"
             assert df["game_id"].iloc[1] == "game_2"
-            assert df["white_rating"].iloc[0] == 1500
-            assert df["black_rating"].iloc[1] == 1505
-            assert df["white_result"].iloc[0] == "win"
-            assert df["black_result"].iloc[1] == "win"
-            assert df["rated"].iloc[0] is True
-            assert df["rated"].iloc[1] is False
+            
+            # Check raw json parsing
+            game1 = json.loads(df["raw_json"].iloc[0])
+            game2 = json.loads(df["raw_json"].iloc[1])
+            assert game1["players"]["white"]["rating"] == 1500
+            assert game2["players"]["black"]["rating"] == 1505
+            assert game1["rated"] is True
+            assert game2["rated"] is False

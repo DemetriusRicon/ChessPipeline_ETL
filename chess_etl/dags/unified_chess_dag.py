@@ -273,9 +273,11 @@ def unified_chess_etl_dag():
         load_parquet_to_postgres(saved_paths, "raw_lichess_games")
 
     @task(task_id="run_dbt_bronze_lichess_postgres")
-    def run_dbt_lichess_postgres(games_count: int, **context) -> None:
+    def run_dbt_lichess_postgres(**context) -> None:
         """Executa dbt run para os modelos Bronze do Lichess no Postgres."""
-        if games_count == 0:
+        ti = context["ti"]
+        games_count = ti.xcom_pull(task_ids="extract_stream_lichess", key="games_count")
+        if games_count is None or games_count == 0:
             logger.info("Sem partidas novas — pulando dbt run.")
             return
 
@@ -301,7 +303,7 @@ def unified_chess_etl_dag():
     lichess_dbt = run_dbt_lichess(lichess_games_count)
     
     lichess_load_pg = load_lichess_to_postgres(lichess_games_count)
-    lichess_dbt_postgres = run_dbt_lichess_postgres(lichess_games_count)
+    lichess_dbt_postgres = run_dbt_lichess_postgres()
     
     #lichess_games_count >> lichess_load_pg >> lichess_dbt_postgres
     lichess_load_pg >> lichess_dbt_postgres

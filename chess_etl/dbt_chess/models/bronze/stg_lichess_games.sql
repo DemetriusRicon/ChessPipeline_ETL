@@ -2,11 +2,7 @@
 -- stg_lichess_games
 -- Bronze Layer — Partidas Lichess.org
 --
--- Lê os arquivos Parquet da Bronze Layer via DuckDB e aplica:
---   - Validação de campos obrigatórios
---   - Cast explícito de tipos
---   - Normalização de campos aninhados do ND-JSON (players, clock)
---   - Padronização de colunas para modelo canônico
+-- Lê os arquivos Parquet da Bronze Layer via DuckDB e extrai os campos do raw_json.
 -- =============================================================================
 
 {{
@@ -29,44 +25,55 @@ validated AS (
         -- Identificação
         CAST(game_id        AS VARCHAR)     AS game_id,
 
-        -- Metadados do jogo
-        CAST(variant        AS VARCHAR)     AS variant,
-        CAST(speed          AS VARCHAR)     AS speed,
-        CAST(perf           AS VARCHAR)     AS perf,
-        CAST(status         AS VARCHAR)     AS status,
+        -- Metadados do jogo extraídos do JSON bruto
+        CAST(raw_json->>'$.variant' AS VARCHAR)     AS variant,
+        CAST(raw_json->>'$.speed'   AS VARCHAR)     AS speed,
+        CAST(raw_json->>'$.perf'    AS VARCHAR)     AS perf,
+        CAST(raw_json->>'$.status'  AS VARCHAR)     AS status,
 
         -- Temporal
-        CAST(created_at     AS TIMESTAMPTZ) AS created_at,
-        CAST(last_move_at   AS TIMESTAMPTZ) AS last_move_at,
+        epoch_ms((raw_json->>'$.createdAt')::BIGINT) AS created_at,
+        epoch_ms((raw_json->>'$.lastMoveAt')::BIGINT) AS last_move_at,
 
         -- Metadado de ingestão
         CAST(ingestion_ts   AS TIMESTAMPTZ) AS ingestion_ts,
 
         -- Flags
-        CAST(rated          AS BOOLEAN)     AS is_rated,
+        (raw_json->>'$.rated')::BOOLEAN AS is_rated,
 
         -- Jogador Branco
-        LOWER(CAST(white_id     AS VARCHAR)) AS white_id,
-        CAST(white_rating       AS INTEGER)  AS white_rating,
-        CAST(white_result       AS VARCHAR)  AS white_result,
+        LOWER(CAST(raw_json->>'$.players.white.user.id' AS VARCHAR)) AS white_id,
+        (raw_json->>'$.players.white.rating')::INTEGER                  AS white_rating,
+        CAST(
+            CASE
+                WHEN raw_json->>'$.winner' IS NULL THEN 'draw'
+                WHEN raw_json->>'$.winner' = 'white' THEN 'win'
+                ELSE 'loss'
+            END AS VARCHAR
+        ) AS white_result,
 
         -- Jogador Preto
-        LOWER(CAST(black_id     AS VARCHAR)) AS black_id,
-        CAST(black_rating       AS INTEGER)  AS black_rating,
-        CAST(black_result       AS VARCHAR)  AS black_result,
+        LOWER(CAST(raw_json->>'$.players.black.user.id' AS VARCHAR)) AS black_id,
+        (raw_json->>'$.players.black.rating')::INTEGER                  AS black_rating,
+        CAST(
+            CASE
+                WHEN raw_json->>'$.winner' IS NULL THEN 'draw'
+                WHEN raw_json->>'$.winner' = 'black' THEN 'win'
+                ELSE 'loss'
+            END AS VARCHAR
+        ) AS black_result,
 
         -- Movimentos
-        CAST(moves          AS VARCHAR)     AS moves,
+        CAST(raw_json->>'$.moves' AS VARCHAR) AS moves,
 
         -- Relógio
-        CAST(clock_initial  AS INTEGER)     AS clock_initial_secs,
-        CAST(clock_increment AS INTEGER)    AS clock_increment_secs,
+        (raw_json->>'$.clock.initial')::INTEGER    AS clock_initial_secs,
+        (raw_json->>'$.clock.increment')::INTEGER  AS clock_increment_secs,
 
         -- Duração total da partida em segundos
         CASE
-            WHEN last_move_at IS NOT NULL AND created_at IS NOT NULL
-            THEN EXTRACT(EPOCH FROM CAST(last_move_at AS TIMESTAMPTZ)) -
-                 EXTRACT(EPOCH FROM CAST(created_at   AS TIMESTAMPTZ))
+            WHEN raw_json->>'$.lastMoveAt' IS NOT NULL AND raw_json->>'$.createdAt' IS NOT NULL
+            THEN ((raw_json->>'$.lastMoveAt')::BIGINT - (raw_json->>'$.createdAt')::BIGINT) / 1000
             ELSE NULL
         END AS game_duration_secs
 
@@ -75,8 +82,8 @@ validated AS (
     -- Filtro de qualidade: game_id obrigatório
     WHERE game_id IS NOT NULL
     {% if var('start_date', none) is not none and var('end_date', none) is not none %}
-      AND created_at >= '{{ var("start_date") }}'::timestamptz
-      AND created_at < ('{{ var("end_date") }}'::timestamptz + interval '1 day')
+      AND epoch_ms((raw_json->>'$.createdAt')::BIGINT) >= '{{ var("start_date") }}'::timestamptz
+      AND epoch_ms((raw_json->>'$.createdAt')::BIGINT) < ('{{ var("end_date") }}'::timestamptz + interval '1 day')
     {% endif %}
 ),
 

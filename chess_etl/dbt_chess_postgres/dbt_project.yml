@@ -19,6 +19,6 @@ clean-targets:
 models:
   dbt_chess_postgres:
     bronze:
-      +materialized: view
+      +materialized: table
       +schema: bronze
       +tags: ["bronze"]

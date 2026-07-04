@@ -2,10 +2,7 @@
 -- stg_chess_com_games
 -- Bronze Layer — Partidas Chess.com
 --
--- Lê os arquivos Parquet da Bronze Layer via DuckDB e aplica:
---   - Validação de campos obrigatórios
---   - Cast explícito de tipos
---   - Padronização de colunas para modelo canônico
+-- Lê os dados brutos da tabela raw_chess_com_games e extrai os campos do raw_json.
 -- =============================================================================
 
 
@@ -19,42 +16,42 @@ validated AS (
     SELECT
         -- Identificação
         CAST(game_id        AS VARCHAR)     AS game_id,
-        CAST(url            AS VARCHAR)     AS url,
+        CAST(raw_json::json->>'url' AS VARCHAR)     AS url,
 
         -- Conteúdo da partida
-        CAST(pgn            AS VARCHAR)     AS pgn,
-        CAST(time_control   AS VARCHAR)     AS time_control,
-        CAST(time_class     AS VARCHAR)     AS time_class,
-        CAST(rules          AS VARCHAR)     AS rules,
+        CAST(raw_json::json->>'pgn'          AS VARCHAR)     AS pgn,
+        CAST(raw_json::json->>'time_control' AS VARCHAR)     AS time_control,
+        CAST(raw_json::json->>'time_class'   AS VARCHAR)     AS time_class,
+        CAST(raw_json::json->>'rules'        AS VARCHAR)     AS rules,
 
         -- Temporal
-        CAST(end_time       AS TIMESTAMPTZ) AS end_time,
+        to_timestamp((raw_json::json->>'end_time')::bigint) AT TIME ZONE 'UTC' AS end_time,
         CAST(source_month   AS VARCHAR)     AS source_month,
 
-        -- Metadado de ingestão
+        -- Metadado de ingestão (coluna física da tabela raw)
         CAST(ingestion_ts   AS TIMESTAMPTZ) AS ingestion_ts,
 
         -- Flags
-        CAST(rated          AS BOOLEAN)     AS is_rated,
+        (raw_json::json->>'rated')::boolean AS is_rated,
 
         -- Jogador Branco
-        LOWER(CAST(white_username AS VARCHAR)) AS white_username,
-        CAST(white_rating         AS INTEGER)  AS white_rating,
-        CAST(white_result         AS VARCHAR)  AS white_result,
+        LOWER(CAST(raw_json::json->'white'->>'username' AS VARCHAR)) AS white_username,
+        (raw_json::json->'white'->>'rating')::integer                  AS white_rating,
+        CAST(raw_json::json->'white'->>'result' AS VARCHAR)            AS white_result,
 
         -- Jogador Preto
-        LOWER(CAST(black_username AS VARCHAR)) AS black_username,
-        CAST(black_rating         AS INTEGER)  AS black_rating,
-        CAST(black_result         AS VARCHAR)  AS black_result
+        LOWER(CAST(raw_json::json->'black'->>'username' AS VARCHAR)) AS black_username,
+        (raw_json::json->'black'->>'rating')::integer                  AS black_rating,
+        CAST(raw_json::json->'black'->>'result' AS VARCHAR)            AS black_result
 
     FROM source
 
     -- Filtro de qualidade: apenas registros com game_id e pelo menos um jogador
     WHERE game_id IS NOT NULL
-      AND (white_username IS NOT NULL OR black_username IS NOT NULL)
+      AND (raw_json::json->'white'->>'username' IS NOT NULL OR raw_json::json->'black'->>'username' IS NOT NULL)
     
-      AND end_time >= '2025-01-01'::timestamptz
-      AND end_time < ('2025-12-31'::timestamptz + interval '1 day')
+      AND to_timestamp((raw_json::json->>'end_time')::bigint) AT TIME ZONE 'UTC' >= '2026-01-01'::timestamptz
+      AND to_timestamp((raw_json::json->>'end_time')::bigint) AT TIME ZONE 'UTC' < ('2026-06-17'::timestamptz + interval '1 day')
     
 ),
 

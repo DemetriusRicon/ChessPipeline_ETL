@@ -2,11 +2,7 @@
 -- stg_lichess_games
 -- Bronze Layer — Partidas Lichess.org
 --
--- Lê os arquivos Parquet da Bronze Layer via DuckDB e aplica:
---   - Validação de campos obrigatórios
---   - Cast explícito de tipos
---   - Normalização de campos aninhados do ND-JSON (players, clock)
---   - Padronização de colunas para modelo canônico
+-- Lê os dados brutos da tabela raw_lichess_games e extrai os campos do raw_json.
 -- =============================================================================
 
 
@@ -21,44 +17,56 @@ validated AS (
         -- Identificação
         CAST(game_id        AS VARCHAR)     AS game_id,
 
-        -- Metadados do jogo
-        CAST(variant        AS VARCHAR)     AS variant,
-        CAST(speed          AS VARCHAR)     AS speed,
-        CAST(perf           AS VARCHAR)     AS perf,
-        CAST(status         AS VARCHAR)     AS status,
+        -- Metadados do jogo extraídos do JSON bruto
+        CAST(raw_json::json->>'variant' AS VARCHAR)     AS variant,
+        CAST(raw_json::json->>'speed'   AS VARCHAR)     AS speed,
+        CAST(raw_json::json->>'perf'    AS VARCHAR)     AS perf,
+        CAST(raw_json::json->>'status'  AS VARCHAR)     AS status,
 
-        -- Temporal
-        CAST(created_at     AS TIMESTAMPTZ) AS created_at,
-        CAST(last_move_at   AS TIMESTAMPTZ) AS last_move_at,
+        -- Temporal (timestamps em milissegundos convertidos para timestamptz)
+        to_timestamp((raw_json::json->>'createdAt')::double precision / 1000.0) AT TIME ZONE 'UTC' AS created_at,
+        to_timestamp((raw_json::json->>'lastMoveAt')::double precision / 1000.0) AT TIME ZONE 'UTC' AS last_move_at,
 
-        -- Metadado de ingestão
+        -- Metadado de ingestão (coluna física da tabela raw)
         CAST(ingestion_ts   AS TIMESTAMPTZ) AS ingestion_ts,
 
         -- Flags
-        CAST(rated          AS BOOLEAN)     AS is_rated,
+        (raw_json::json->>'rated')::boolean AS is_rated,
 
         -- Jogador Branco
-        LOWER(CAST(white_id     AS VARCHAR)) AS white_id,
-        CAST(white_rating       AS INTEGER)  AS white_rating,
-        CAST(white_result       AS VARCHAR)  AS white_result,
+        LOWER(CAST(raw_json::json->'players'->'white'->'user'->>'id' AS VARCHAR)) AS white_id,
+        (raw_json::json->'players'->'white'->>'rating')::integer                  AS white_rating,
+        CAST(
+            CASE
+                WHEN raw_json::json->>'winner' IS NULL THEN 'draw'
+                WHEN raw_json::json->>'winner' = 'white' THEN 'win'
+                ELSE 'loss'
+            END AS VARCHAR
+        ) AS white_result,
 
         -- Jogador Preto
-        LOWER(CAST(black_id     AS VARCHAR)) AS black_id,
-        CAST(black_rating       AS INTEGER)  AS black_rating,
-        CAST(black_result       AS VARCHAR)  AS black_result,
+        LOWER(CAST(raw_json::json->'players'->'black'->'user'->>'id' AS VARCHAR)) AS black_id,
+        (raw_json::json->'players'->'black'->>'rating')::integer                  AS black_rating,
+        CAST(
+            CASE
+                WHEN raw_json::json->>'winner' IS NULL THEN 'draw'
+                WHEN raw_json::json->>'winner' = 'black' THEN 'win'
+                ELSE 'loss'
+            END AS VARCHAR
+        ) AS black_result,
 
         -- Movimentos
-        CAST(moves          AS VARCHAR)     AS moves,
+        CAST(raw_json::json->>'moves' AS VARCHAR) AS moves,
 
         -- Relógio
-        CAST(clock_initial  AS INTEGER)     AS clock_initial_secs,
-        CAST(clock_increment AS INTEGER)    AS clock_increment_secs,
+        (raw_json::json->'clock'->>'initial')::integer    AS clock_initial_secs,
+        (raw_json::json->'clock'->>'increment')::integer  AS clock_increment_secs,
 
         -- Duração total da partida em segundos
         CASE
-            WHEN last_move_at IS NOT NULL AND created_at IS NOT NULL
-            THEN EXTRACT(EPOCH FROM CAST(last_move_at AS TIMESTAMPTZ)) -
-                 EXTRACT(EPOCH FROM CAST(created_at   AS TIMESTAMPTZ))
+            WHEN raw_json::json->>'lastMoveAt' IS NOT NULL AND raw_json::json->>'createdAt' IS NOT NULL
+            THEN EXTRACT(EPOCH FROM (to_timestamp((raw_json::json->>'lastMoveAt')::double precision / 1000.0) AT TIME ZONE 'UTC')) -
+                 EXTRACT(EPOCH FROM (to_timestamp((raw_json::json->>'createdAt')::double precision / 1000.0) AT TIME ZONE 'UTC'))
             ELSE NULL
         END AS game_duration_secs
 
@@ -67,8 +75,8 @@ validated AS (
     -- Filtro de qualidade: game_id obrigatório
     WHERE game_id IS NOT NULL
     
-      AND created_at >= '2025-01-01'::timestamptz
-      AND created_at < ('2025-12-31'::timestamptz + interval '1 day')
+      AND to_timestamp((raw_json::json->>'createdAt')::double precision / 1000.0) AT TIME ZONE 'UTC' >= '2026-01-01'::timestamptz
+      AND to_timestamp((raw_json::json->>'createdAt')::double precision / 1000.0) AT TIME ZONE 'UTC' < ('2026-06-17'::timestamptz + interval '1 day')
     
 ),
 

@@ -80,8 +80,8 @@ validated AS (
     -- Filtro de qualidade: game_id obrigatório
     WHERE game_id IS NOT NULL
     
-      AND epoch_ms((raw_json->>'$.createdAt')::BIGINT) >= '2026-01-01'::timestamptz
-      AND epoch_ms((raw_json->>'$.createdAt')::BIGINT) < ('2026-06-17'::timestamptz + interval '1 day')
+      AND epoch_ms((raw_json->>'$.createdAt')::BIGINT) >= '2022-01-01'::timestamptz
+      AND epoch_ms((raw_json->>'$.createdAt')::BIGINT) < ('2026-06-30'::timestamptz + interval '1 day')
     
 ),
 

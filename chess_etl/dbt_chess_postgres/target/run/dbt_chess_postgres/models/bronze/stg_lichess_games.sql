@@ -80,8 +80,8 @@ validated AS (
     -- Filtro de qualidade: game_id obrigatório
     WHERE game_id IS NOT NULL
     
-      AND to_timestamp((raw_json::json->>'createdAt')::double precision / 1000.0) AT TIME ZONE 'UTC' >= '2026-01-01'::timestamptz
-      AND to_timestamp((raw_json::json->>'createdAt')::double precision / 1000.0) AT TIME ZONE 'UTC' < ('2026-06-17'::timestamptz + interval '1 day')
+      AND to_timestamp((raw_json::json->>'createdAt')::double precision / 1000.0) AT TIME ZONE 'UTC' >= '2022-01-01'::timestamptz
+      AND to_timestamp((raw_json::json->>'createdAt')::double precision / 1000.0) AT TIME ZONE 'UTC' < ('2026-06-30'::timestamptz + interval '1 day')
     
 ),
 

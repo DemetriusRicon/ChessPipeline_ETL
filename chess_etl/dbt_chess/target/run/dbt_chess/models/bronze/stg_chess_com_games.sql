@@ -56,8 +56,8 @@ validated AS (
     WHERE game_id IS NOT NULL
       AND (raw_json->>'$.white.username' IS NOT NULL OR raw_json->>'$.black.username' IS NOT NULL)
     
-      AND to_timestamp((raw_json->>'$.end_time')::BIGINT) >= '2026-01-01'::timestamptz
-      AND to_timestamp((raw_json->>'$.end_time')::BIGINT) < ('2026-06-17'::timestamptz + interval '1 day')
+      AND to_timestamp((raw_json->>'$.end_time')::BIGINT) >= '2022-01-01'::timestamptz
+      AND to_timestamp((raw_json->>'$.end_time')::BIGINT) < ('2026-06-30'::timestamptz + interval '1 day')
     
 ),
 

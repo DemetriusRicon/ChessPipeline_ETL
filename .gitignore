@@ -37,3 +37,5 @@ dbt_chess/.user.yml
 Thumbs.db
 .env
 .env
+
+.pytest_cache

@@ -39,7 +39,8 @@ models:
           - accepted_values:
               values: ["win", "loss", "draw", "agreed", "stalemate",
                        "repetition", "timeout", "resigned", "checkmated",
-                       "abandoned", "insufficient", "threecheck", "bughousepartnerlose"]
+                       "abandoned", "insufficient", "threecheck", "bughousepartnerlose",
+                       "timevsinsufficient"]
 
       - name: black_result
         description: "Resultado do jogador preto"
@@ -47,7 +48,8 @@ models:
           - accepted_values:
               values: ["win", "loss", "draw", "agreed", "stalemate",
                        "repetition", "timeout", "resigned", "checkmated",
-                       "abandoned", "insufficient", "threecheck", "bughousepartnerlose"]
+                       "abandoned", "insufficient", "threecheck", "bughousepartnerlose",
+                       "timevsinsufficient"]
 
   - name: stg_lichess_games
     description: >

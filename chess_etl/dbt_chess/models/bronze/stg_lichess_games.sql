@@ -1,99 +1,45 @@
--- =============================================================================
--- stg_lichess_games
--- Bronze Layer — Partidas Lichess.org
---
--- Lê os arquivos Parquet da Bronze Layer via DuckDB e extrai os campos do raw_json.
--- =============================================================================
+{{ config(tags=['bronze', 'lichess']) }}
 
-{{
-  config(
-    materialized = 'view',
-    tags = ['bronze', 'lichess']
-  )
-}}
+-- Os parquets são acumulativos e a mesma partida pode aparecer mais de uma vez:
+-- fica a versão ingerida por último.
 
-WITH source AS (
+WITH origem AS (
     SELECT *
-    FROM read_parquet(
-        '/opt/airflow/data/bronze/lichess/**/*.parquet',
-        union_by_name = true
-    )
+    FROM read_parquet('/opt/airflow/data/bronze/lichess/**/*.parquet', union_by_name = true)
 ),
 
-validated AS (
+campos AS (
     SELECT
-        -- Identificação
-        CAST(game_id        AS VARCHAR)     AS game_id,
-
-        -- Metadados do jogo extraídos do JSON bruto
-        CAST(raw_json->>'$.variant' AS VARCHAR)     AS variant,
-        CAST(raw_json->>'$.speed'   AS VARCHAR)     AS speed,
-        CAST(raw_json->>'$.perf'    AS VARCHAR)     AS perf,
-        CAST(raw_json->>'$.status'  AS VARCHAR)     AS status,
-
-        -- Temporal
-        epoch_ms((raw_json->>'$.createdAt')::BIGINT) AS created_at,
-        epoch_ms((raw_json->>'$.lastMoveAt')::BIGINT) AS last_move_at,
-
-        -- Metadado de ingestão
-        CAST(ingestion_ts   AS TIMESTAMPTZ) AS ingestion_ts,
-
-        -- Flags
-        (raw_json->>'$.rated')::BOOLEAN AS is_rated,
-
-        -- Jogador Branco
-        LOWER(CAST(raw_json->>'$.players.white.user.id' AS VARCHAR)) AS white_id,
-        (raw_json->>'$.players.white.rating')::INTEGER                  AS white_rating,
-        CAST(
-            CASE
-                WHEN raw_json->>'$.winner' IS NULL THEN 'draw'
-                WHEN raw_json->>'$.winner' = 'white' THEN 'win'
-                ELSE 'loss'
-            END AS VARCHAR
-        ) AS white_result,
-
-        -- Jogador Preto
-        LOWER(CAST(raw_json->>'$.players.black.user.id' AS VARCHAR)) AS black_id,
-        (raw_json->>'$.players.black.rating')::INTEGER                  AS black_rating,
-        CAST(
-            CASE
-                WHEN raw_json->>'$.winner' IS NULL THEN 'draw'
-                WHEN raw_json->>'$.winner' = 'black' THEN 'win'
-                ELSE 'loss'
-            END AS VARCHAR
-        ) AS black_result,
-
-        -- Movimentos
-        CAST(raw_json->>'$.moves' AS VARCHAR) AS moves,
-
-        -- Relógio
-        (raw_json->>'$.clock.initial')::INTEGER    AS clock_initial_secs,
-        (raw_json->>'$.clock.increment')::INTEGER  AS clock_increment_secs,
-
-        -- Duração total da partida em segundos
-        CASE
-            WHEN raw_json->>'$.lastMoveAt' IS NOT NULL AND raw_json->>'$.createdAt' IS NOT NULL
-            THEN ((raw_json->>'$.lastMoveAt')::BIGINT - (raw_json->>'$.createdAt')::BIGINT) / 1000
-            ELSE NULL
-        END AS game_duration_secs
-
-    FROM source
-
-    -- Filtro de qualidade: game_id obrigatório
+        CAST(game_id AS VARCHAR)                                        AS game_id,
+        {{ texto_json(['variant']) }}                                   AS variant,
+        {{ texto_json(['speed']) }}                                     AS speed,
+        {{ texto_json(['perf']) }}                                      AS perf,
+        {{ texto_json(['status']) }}                                    AS status,
+        {{ ms_para_timestamp(texto_json(['createdAt'])) }}              AS created_at,
+        {{ ms_para_timestamp(texto_json(['lastMoveAt'])) }}             AS last_move_at,
+        CAST(ingestion_ts AS TIMESTAMPTZ)                               AS ingestion_ts,
+        ({{ texto_json(['rated']) }})::BOOLEAN                          AS is_rated,
+        LOWER({{ texto_json(['players', 'white', 'user', 'id']) }})     AS white_id,
+        ({{ texto_json(['players', 'white', 'rating']) }})::INTEGER     AS white_rating,
+        LOWER({{ texto_json(['players', 'black', 'user', 'id']) }})     AS black_id,
+        ({{ texto_json(['players', 'black', 'rating']) }})::INTEGER     AS black_rating,
+        -- Sem vencedor = empate.
+        {{ texto_json(['winner']) }}                                    AS vencedor,
+        {{ texto_json(['moves']) }}                                     AS moves,
+        ({{ texto_json(['clock', 'initial']) }})::INTEGER               AS clock_initial_secs,
+        ({{ texto_json(['clock', 'increment']) }})::INTEGER             AS clock_increment_secs
+    FROM origem
     WHERE game_id IS NOT NULL
-    {% if var('start_date', none) is not none and var('end_date', none) is not none %}
-      AND epoch_ms((raw_json->>'$.createdAt')::BIGINT) >= '{{ var("start_date") }}'::timestamptz
-      AND epoch_ms((raw_json->>'$.createdAt')::BIGINT) < ('{{ var("end_date") }}'::timestamptz + interval '1 day')
-    {% endif %}
 ),
 
-deduped AS (
+sem_duplicatas AS (
     SELECT *,
-        ROW_NUMBER() OVER (
-            PARTITION BY game_id
-            ORDER BY ingestion_ts DESC
-        ) AS row_num
-    FROM validated
+        ROW_NUMBER() OVER (PARTITION BY game_id ORDER BY ingestion_ts DESC NULLS LAST) AS ordem
+    FROM campos
+    {% if var('data_inicio', none) and var('data_fim', none) %}
+    WHERE created_at >= '{{ var("data_inicio") }}'::TIMESTAMPTZ
+      AND created_at <  '{{ var("data_fim") }}'::TIMESTAMPTZ + INTERVAL 1 DAY
+    {% endif %}
 )
 
 SELECT
@@ -104,18 +50,17 @@ SELECT
     status,
     created_at,
     last_move_at,
-    game_duration_secs,
+    EXTRACT(EPOCH FROM (last_move_at - created_at)) AS game_duration_secs,
     ingestion_ts,
     is_rated,
     white_id,
     white_rating,
-    white_result,
+    CASE WHEN vencedor IS NULL THEN 'draw' WHEN vencedor = 'white' THEN 'win' ELSE 'loss' END AS white_result,
     black_id,
     black_rating,
-    black_result,
+    CASE WHEN vencedor IS NULL THEN 'draw' WHEN vencedor = 'black' THEN 'win' ELSE 'loss' END AS black_result,
     moves,
     clock_initial_secs,
     clock_increment_secs
-
-FROM deduped
-WHERE row_num = 1
+FROM sem_duplicatas
+WHERE ordem = 1

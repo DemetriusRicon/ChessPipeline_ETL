@@ -2,14 +2,15 @@ name: dbt_chess
 version: "1.0.0"
 config-version: 2
 
+# Projeto de ESTUDO: lê os parquets direto com DuckDB, só para conferência.
+# Não roda na DAG. Produção = ../dbt_chess_postgres.
+# Período opcional: dbt build --vars '{"data_inicio": "2026-11-01", "data_fim": "2026-11-30"}'
+
 profile: dbt_chess
 
 model-paths: ["models"]
-analysis-paths: ["analyses"]
 test-paths: ["tests"]
-seed-paths: ["seeds"]
 macro-paths: ["macros"]
-snapshot-paths: ["snapshots"]
 
 target-path: "target"
 clean-targets:
@@ -21,4 +22,7 @@ models:
     bronze:
       +materialized: view
       +schema: bronze
-      +tags: ["bronze"]
+
+vars:
+  usuario_chess_com: "demetriusricon"
+  usuario_lichess: "demetrius01"

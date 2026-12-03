@@ -79,6 +79,8 @@ def salvar_partidas(
     """
     Grava em {pasta_base}/{plataforma}/{usuario}/AAAA/MM/games.parquet.
     Se o arquivo já existe, junta as partidas novas às antigas, sem duplicar game_id.
+    Partida repetida fica com a versão recém-baixada: reprocessar um período
+    atualiza o JSON guardado (ex.: campos que a extração passou a pedir).
     """
     if df.empty:
         logger.info("Nada a salvar para %s/%s.", plataforma, mes_origem)
@@ -97,7 +99,7 @@ def salvar_partidas(
     if arquivo.exists():
         try:
             existente = pq.read_table(str(arquivo))
-            juntas = pa.concat_tables([existente, tabela]).to_pandas().drop_duplicates(subset=["game_id"])
+            juntas = pa.concat_tables([existente, tabela]).to_pandas().drop_duplicates(subset=["game_id"], keep="last")
             tabela = _para_tabela_arrow(juntas, schema)
             logger.info("Append em %s (%d partidas únicas)", arquivo, len(juntas))
         except Exception as erro:

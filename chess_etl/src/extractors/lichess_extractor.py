@@ -104,7 +104,8 @@ class ExtratorLichess:
 
     def extrair_partidas(self, desde_ms: int | None = None, ate_ms: int | None = None) -> pd.DataFrame:
         """Partidas entre desde_ms e ate_ms (milissegundos desde 1970)."""
-        parametros: dict = {"moves": "true", "clocks": "false", "opening": "false"}
+        # opening=true: o Lichess identifica a abertura (código ECO e nome) de cada partida.
+        parametros: dict = {"moves": "true", "clocks": "false", "opening": "true"}
         if desde_ms:
             parametros["since"] = desde_ms
         if ate_ms:

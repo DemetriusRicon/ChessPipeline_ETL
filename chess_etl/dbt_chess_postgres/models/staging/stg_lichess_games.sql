@@ -34,6 +34,10 @@ campos AS (
         -- Sem vencedor = empate.
         dados->>'winner'                                AS vencedor,
 
+        -- Só vem nas partidas extraídas com opening=true.
+        dados->'opening'->>'eco'                        AS opening_eco,
+        dados->'opening'->>'name'                       AS opening_name,
+
         dados->>'moves'                                 AS moves,
         (dados->'clock'->>'initial')::integer           AS clock_initial_secs,
         (dados->'clock'->>'increment')::integer         AS clock_increment_secs
@@ -57,6 +61,8 @@ SELECT
     black_id,
     black_rating,
     CASE WHEN vencedor IS NULL THEN 'draw' WHEN vencedor = 'black' THEN 'win' ELSE 'loss' END AS black_result,
+    opening_eco,
+    opening_name,
     moves,
     clock_initial_secs,
     clock_increment_secs

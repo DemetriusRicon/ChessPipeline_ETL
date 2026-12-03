@@ -38,3 +38,14 @@ def test_append_mantem_as_antigas_sem_duplicar(pasta_base):
 
 def test_nada_a_gravar(pasta_base):
     assert str(salvar_partidas(pd.DataFrame(), "2025-01", SCHEMA_CHESS_COM, "chess_com", pasta_base, "usuario")) == "."
+
+
+def test_partida_repetida_fica_com_a_versao_mais_recente(pasta_base):
+    antiga = _partidas(["1"], 1)
+    nova = _partidas(["1"], 2).assign(raw_json='{"id": "1", "opening": {"eco": "B10"}}')
+    salvar_partidas(antiga, "2025-01", SCHEMA_CHESS_COM, "chess_com", pasta_base, "usuario")
+    arquivo = salvar_partidas(nova, "2025-01", SCHEMA_CHESS_COM, "chess_com", pasta_base, "usuario")
+
+    salvas = pd.read_parquet(arquivo)
+    assert len(salvas) == 1
+    assert "B10" in salvas["raw_json"].iloc[0]

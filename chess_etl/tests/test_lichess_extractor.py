@@ -76,4 +76,6 @@ def test_extrair_partidas_le_o_stream(_):
         partidas = extrator.extrair_partidas(desde_ms=1, ate_ms=2)
 
     assert list(partidas["game_id"]) == ["p1", "p2"]
-    assert abrir_stream.call_args.kwargs["parametros"]["since"] == 1
+    parametros = abrir_stream.call_args.kwargs["parametros"]
+    assert parametros["since"] == 1
+    assert parametros["opening"] == "true"

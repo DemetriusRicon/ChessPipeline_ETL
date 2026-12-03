@@ -16,11 +16,8 @@ x-airflow-common: &airflow-common
     AIRFLOW__LOGGING__LOGGING_LEVEL: INFO
     # Lichess token — pode ser sobrescrito pela Airflow Variable 'lichess_api_token'
     LICHESS_API_TOKEN: ${LICHESS_API_TOKEN:-}
-    LICHESS_USERNAME: ${LICHESS_USERNAME:-}
-    CHESS_COM_USERNAME: ${CHESS_COM_USERNAME:-}
     CHESS_COM_USER_AGENT: ${CHESS_COM_USER_AGENT:-AntiGravity-ExportTool/1.0}
     BRONZE_BASE_PATH: /opt/airflow/data/bronze
-    DBT_PROFILES_DIR: /opt/airflow/dbt_chess
   volumes:
     - ./dags:/opt/airflow/dags
     - ./src:/opt/airflow/src
@@ -68,13 +65,17 @@ services:
           --role Admin \
           --email admin@antigravity.com \
           --password admin
-        # Criar Airflow Variables com valores padrão (mock do token se não definido)
-        airflow variables set lichess_api_token "${LICHESS_API_TOKEN:-MOCK_LICHESS_TOKEN_REPLACE_ME}"
+        # Token do Lichess: só grava a Variable se o .env tiver um valor real,
+        # para não sobrescrever um token configurado pela UI do Airflow.
+        if [ -n "${LICHESS_API_TOKEN:-}" ]; then
+          airflow variables set lichess_api_token "${LICHESS_API_TOKEN}"
+        else
+          echo "LICHESS_API_TOKEN vazio no .env: Variable lichess_api_token mantida como está"
+        fi
         airflow variables set lichess_username "${LICHESS_USERNAME:-Demetrius01}"
         airflow variables set chess_com_username "${CHESS_COM_USERNAME:-demetriusricon}"
         airflow variables set bronze_base_path "/opt/airflow/data/bronze"
-        airflow variables set historical_months "3"
-        # Ensure DuckDB directory exists for dbt target
+        # Pasta do banco DuckDB usado pelo projeto de estudo (dbt_chess)
         mkdir -p /opt/airflow/data/duckdb
         echo "Airflow initialized with variables"
     restart: on-failure
@@ -83,8 +84,16 @@ services:
     <<: *airflow-common
     container_name: chess_airflow_webserver
     command: webserver
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./src:/opt/airflow/src
+      - ./dbt_chess:/opt/airflow/dbt_chess
+      - ./dbt_chess_postgres:/opt/airflow/dbt_chess_postgres
+      - ./data:/opt/airflow/data
+      - ./logs:/opt/airflow/logs
+      - ./webserver_config.py:/opt/airflow/webserver_config.py:ro
     ports:
-      - "8080:8080"
+      - "8085:8080"
     healthcheck:
       test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
       interval: 30s
@@ -101,7 +110,7 @@ services:
     container_name: chess_airflow_scheduler
     command: scheduler
     healthcheck:
-      test: ["CMD", "airflow", "jobs", "check", "--job-type", "SchedulerJob", "--hostname", "$${HOSTNAME}"]
+      test: ["CMD-SHELL", 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
       interval: 30s
       timeout: 10s
       retries: 5

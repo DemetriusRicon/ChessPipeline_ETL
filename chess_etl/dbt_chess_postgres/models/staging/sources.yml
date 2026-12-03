@@ -1,0 +1,17 @@
+version: 2
+
+sources:
+  - name: raw
+    description: "Camada RAW: JSON bruto das APIs, carregado pelo Airflow a partir dos parquets."
+    schema: public
+    tables:
+      - name: raw_chess_com_games
+        description: "Uma linha por partida do Chess.com (PubAPI). end_time do JSON vem em segundos."
+        columns:
+          - name: game_id
+            tests: [not_null, unique]
+      - name: raw_lichess_games
+        description: "Uma linha por partida do Lichess (ND-JSON). createdAt/lastMoveAt vêm em milissegundos."
+        columns:
+          - name: game_id
+            tests: [not_null, unique]

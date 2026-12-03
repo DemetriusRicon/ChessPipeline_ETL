@@ -1,24 +1,36 @@
 name: dbt_chess_postgres
-version: "1.0.0"
+version: "2.0.0"
 config-version: 2
+
+# Projeto de produção: lê public.raw_* no banco Xadrez e alimenta o Superset.
+#   public.raw_*  →  staging.stg_* (views, histórico completo)  →  gold.* (tabelas)
 
 profile: dbt_chess_postgres
 
 model-paths: ["models"]
-analysis-paths: ["analyses"]
-test-paths: ["tests"]
-seed-paths: ["seeds"]
 macro-paths: ["macros"]
-snapshot-paths: ["snapshots"]
+test-paths: ["tests"]
 
 target-path: "target"
 clean-targets:
   - "target"
   - "dbt_packages"
 
+vars:
+  # A DAG sobrescreve com as Airflow Variables.
+  usuario_chess_com: "demetriusricon"
+  usuario_lichess: "demetrius01"
+  # Papel somente leitura usado pelo Superset.
+  papel_leitura: "mcp_read"
+
 models:
   dbt_chess_postgres:
-    bronze:
+    staging:
+      +schema: staging
+      +materialized: view
+    gold:
+      +schema: gold
       +materialized: table
-      +schema: bronze
-      +tags: ["bronze"]
+
+on-run-end:
+  - "{{ conceder_leitura(var('papel_leitura'), schemas) }}"

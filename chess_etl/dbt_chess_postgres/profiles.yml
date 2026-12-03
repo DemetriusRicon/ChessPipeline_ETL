@@ -8,5 +8,5 @@ dbt_chess_postgres:
       password: "{{ env_var('DBT_PASSWORD') }}"
       port: "{{ env_var('DBT_PORT') | as_number }}"
       dbname: "{{ env_var('DBT_DBNAME') }}"
-      schema: bronze
+      schema: staging
       threads: 4

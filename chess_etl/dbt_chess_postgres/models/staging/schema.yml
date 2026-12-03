@@ -1,0 +1,64 @@
+version: 2
+
+# Testes de valores aceitos ficam como "warn": um valor novo da API não deve
+# parar a carga diária, mas aparece no log do dbt.
+
+models:
+  - name: stg_chess_com_games
+    description: "Partidas do Chess.com tipadas a partir de public.raw_chess_com_games."
+    columns:
+      - name: game_id
+        description: "ID único da partida (final da URL)"
+        tests: [not_null, unique]
+      - name: url
+        description: "Link da partida no Chess.com"
+        tests: [not_null]
+      - name: end_time
+        description: "Fim da partida (UTC)"
+        tests: [not_null]
+      - name: is_rated
+        description: "True se a partida é ranqueada"
+        tests: [not_null]
+      - name: time_class
+        description: "Categoria de tempo"
+        tests:
+          - accepted_values:
+              values: ["bullet", "blitz", "rapid", "daily", "classical"]
+              config: {severity: warn}
+      - name: white_result
+        description: "Resultado do jogador de brancas"
+        tests: &chess_com_results
+          - accepted_values:
+              values: ["win", "loss", "draw", "agreed", "stalemate", "repetition",
+                       "timeout", "resigned", "checkmated", "abandoned", "insufficient",
+                       "threecheck", "bughousepartnerlose", "timevsinsufficient",
+                       "50move", "kingofthehill"]
+              config: {severity: warn}
+      - name: black_result
+        description: "Resultado do jogador de pretas"
+        tests: *chess_com_results
+
+  - name: stg_lichess_games
+    description: "Partidas do Lichess tipadas a partir de public.raw_lichess_games."
+    columns:
+      - name: game_id
+        description: "ID único da partida"
+        tests: [not_null, unique]
+      - name: created_at
+        description: "Início da partida (UTC)"
+        tests: [not_null]
+      - name: is_rated
+        description: "True se a partida é ranqueada"
+        tests: [not_null]
+      - name: speed
+        description: "Categoria de velocidade"
+        tests:
+          - accepted_values:
+              values: ["ultraBullet", "bullet", "blitz", "rapid", "classical", "correspondence"]
+              config: {severity: warn}
+      - name: white_result
+        tests: &lichess_results
+          - accepted_values:
+              values: ["win", "loss", "draw"]
+      - name: black_result
+        tests: *lichess_results

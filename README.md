@@ -10,7 +10,7 @@ Pipeline ETL que extrai as partidas de xadrez das APIs **Chess.com** e **Lichess
 Chess.com API ─┐
                ├─→ parquet (data/bronze, auditoria) ─→ public.raw_*        (Postgres Xadrez)
 Lichess API ───┘                                       ─→ staging.stg_*    (views dbt, histórico completo)
-                                                       ─→ gold.gold_rating_evolution (tabela dbt)
+                                                       ─→ gold.gold_rating_evolution e gold.gold_minhas_partidas (tabelas dbt)
                                                        ─→ Superset
 ```
 
@@ -19,7 +19,8 @@ Lichess API ───┘                                       ─→ staging.st
 | Parquet | `data/bronze/<plataforma>/<usuário>/YYYY/MM/games.parquet` | Airflow |
 | RAW | `public.raw_chess_com_games`, `public.raw_lichess_games` (uma linha por `game_id`) | Airflow |
 | Staging | `staging.stg_chess_com_games`, `staging.stg_lichess_games` (views) | dbt (`dbt_chess_postgres`) |
-| Gold | `gold.gold_rating_evolution` (recriada a cada execução) | dbt (`dbt_chess_postgres`) |
+| Gold | `gold.gold_rating_evolution`: rating médio por mês e modalidade | dbt (`dbt_chess_postgres`) |
+| Gold | `gold.gold_minhas_partidas`: uma linha por partida minha, do meu ponto de vista | dbt (`dbt_chess_postgres`) |
 
 O projeto `dbt_chess` (DuckDB) lê os parquets direto e serve **só para estudo e conferência**. Ele não roda na DAG.
 
@@ -98,6 +99,28 @@ Ordem de resolução:
 2. Variável de ambiente `LICHESS_API_TOKEN`
 
 O placeholder `MOCK_LICHESS_TOKEN_REPLACE_ME` é ignorado. Sem token real, a extração falha com "Token Lichess não configurado". Gere o token em https://lichess.org/account/oauth/token (nenhum escopo é necessário) e coloque-o no `.env` ou em **Admin > Variables**.
+
+---
+
+## Análises no Superset
+
+O dashboard **Xadrez - Visao Geral** mostra a evolução do rating (`gold_rating_evolution`).
+O dashboard **Xadrez - Como eu jogo** responde, a partir de `gold_minhas_partidas`:
+
+- Jogo melhor de brancas ou de pretas?
+- Em que dia e horário jogo melhor?
+- Venço adversários mais fortes?
+- Como eu perco (mate, desistência, tempo)?
+- Tenho tilt depois de uma derrota?
+- Sessões longas me cansam?
+- Quais aberturas jogo e como me saio nelas?
+- Como a taxa de vitória evolui mês a mês?
+
+Regras usadas na tabela:
+
+- **Rating antes da partida.** O Chess.com grava o rating de *depois* da partida. O meu rating de antes vem da partida anterior na mesma modalidade; o do adversário é estimado descontando a minha variação.
+- **Sessão.** Termina depois de 30 minutos sem jogar.
+- **Abertura.** Código ECO com o nome do catálogo `public.dim_eco`, nas duas plataformas. No Lichess, vem da extração com `opening=true`.
 
 ---
 

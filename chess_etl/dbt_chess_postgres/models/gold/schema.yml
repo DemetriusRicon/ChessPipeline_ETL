@@ -41,3 +41,35 @@ models:
         description: >
           Diferença do avg_rating em relação ao mês anterior, na mesma
           plataforma e categoria. Nulo no primeiro mês de cada série.
+  - name: gold_minhas_partidas
+    description: >
+      Uma linha por partida minha (Chess.com + Lichess, xadrez padrão), do meu ponto
+      de vista. Base das análises de cor, horário, aberturas, adversários, forma de
+      término e comportamento dentro da sessão de jogo.
+    columns:
+      - name: id_partida
+        description: "plataforma:game_id"
+        tests: [not_null, unique]
+      - name: jogada_em
+        description: "Início da partida no horário de Brasília"
+        tests: [not_null]
+      - name: cor
+        tests:
+          - accepted_values:
+              values: ["Brancas", "Pretas"]
+      - name: resultado
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["Vitória", "Derrota", "Empate"]
+      - name: forma_termino
+        description: "Como a partida acabou: xeque-mate, desistência, tempo esgotado, abandono, empate"
+        tests:
+          - accepted_values:
+              values: ["Xeque-mate", "Desistência", "Tempo esgotado", "Abandono", "Empate", "Outros"]
+      - name: abertura
+        description: "Código ECO + nome do catálogo dim_eco. Vazio nas partidas do Lichess extraídas antes de opening=true."
+      - name: ordem_na_sessao
+        description: "Posição da partida na sessão (sessão termina após 30 minutos sem jogar)"
+      - name: contexto_anterior
+        description: "Resultado da partida anterior na mesma sessão"

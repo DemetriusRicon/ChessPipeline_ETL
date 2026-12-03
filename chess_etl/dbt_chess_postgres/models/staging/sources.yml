@@ -15,3 +15,13 @@ sources:
         columns:
           - name: game_id
             tests: [not_null, unique]
+
+  - name: referencia
+    description: "Tabelas de apoio mantidas manualmente."
+    schema: public
+    tables:
+      - name: dim_eco
+        description: "Catálogo de aberturas: código ECO (A00–E99), nome e lances."
+        columns:
+          - name: eco_cod
+            tests: [not_null, unique]

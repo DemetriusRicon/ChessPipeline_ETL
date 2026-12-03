@@ -1,37 +1,18 @@
-from __future__ import annotations
-
 import json
-import sys
-from pathlib import Path
 from unittest.mock import MagicMock, patch
-from datetime import datetime
 
 import pytest
 
-# Adiciona src/ ao path
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+from extractors.chess_com_extractor import ExtratorChessCom, _normalizar_partida
 
-from extractors.chess_com_extractor import ChessComExtractor, _normalize_game
-
-
-# ─── Fixtures ─────────────────────────────────────────────────────────────────
-
-MOCK_PROFILE = {
-    "@id": "https://api.chess.com/pub/player/demetriusricon",
-    "username": "demetriusricon",
-    "player_id": 99999,
-    "title": None,
-    "status": "basic",
-}
-
-MOCK_ARCHIVES = {
+ARQUIVOS_MENSAIS = {
     "archives": [
         "https://api.chess.com/pub/player/demetriusricon/games/2025/01",
         "https://api.chess.com/pub/player/demetriusricon/games/2025/02",
     ]
 }
 
-MOCK_GAMES = {
+PARTIDAS_DO_MES = {
     "games": [
         {
             "url": "https://www.chess.com/game/live/111",
@@ -59,97 +40,53 @@ MOCK_GAMES = {
 }
 
 
-# ─── Helper: cria response mock ───────────────────────────────────────────────
-
-def _make_response(data: dict, status_code: int = 200):
-    response = MagicMock()
-    response.status_code = status_code
-    response.json.return_value = data
-    response.headers = {"CF-Cache-Status": "HIT", "ETag": '"abc123"'}
-    return response
+def _resposta(dados: dict):
+    resposta = MagicMock()
+    resposta.json.return_value = dados
+    return resposta
 
 
-# ─── Testes ───────────────────────────────────────────────────────────────────
-
-class TestNormalizeGame:
-    def test_normalize_basic_game(self):
-        raw = MOCK_GAMES["games"][0]
-        result = _normalize_game(raw, "2025-01")
-
-        assert result["game_id"] == "111"
-        assert result["source_month"] == "2025-01"
-        assert "raw_json" in result
-        
-        parsed_raw = json.loads(result["raw_json"])
-        assert parsed_raw["white"]["username"] == "demetriusricon"
-        assert parsed_raw["black"]["username"] == "opponent1"
-        assert parsed_raw["rated"] is True
-        assert parsed_raw["time_class"] == "blitz"
-
-    def test_normalize_missing_end_time(self):
-        raw = {**MOCK_GAMES["games"][0], "end_time": None}
-        result = _normalize_game(raw, "2025-01")
-        assert result["end_time"] is None
-
-    def test_game_id_extracted_from_url(self):
-        raw = {**MOCK_GAMES["games"][0], "url": "https://www.chess.com/game/live/999"}
-        result = _normalize_game(raw, "2025-01")
-        assert result["game_id"] == "999"
+@pytest.fixture
+def extrator():
+    extrator = ExtratorChessCom(usuario="demetriusricon")
+    extrator._cliente = MagicMock()
+    with patch("extractors.chess_com_extractor.limitador_chess_com"):
+        yield extrator
 
 
-class TestChessComExtractor:
-    @patch("extractors.chess_com_extractor.ChessHttpClient")
-    def test_get_archives(self, MockClient):
-        mock_client_instance = MockClient.return_value
-        mock_client_instance.get.return_value = _make_response(MOCK_ARCHIVES)
+class TestNormalizarPartida:
+    def test_guarda_o_json_inteiro_e_o_mes(self):
+        resultado = _normalizar_partida(PARTIDAS_DO_MES["games"][0], "2025-01")
 
-        extractor = ChessComExtractor(username="demetriusricon")
-        extractor._client = mock_client_instance
+        assert resultado["game_id"] == "111"
+        assert resultado["source_month"] == "2025-01"
+        assert json.loads(resultado["raw_json"]) == PARTIDAS_DO_MES["games"][0]
 
-        with patch("extractors.chess_com_extractor.chess_com_limiter") as mock_limiter:
-            mock_limiter.acquire.return_value.__enter__ = MagicMock(return_value=None)
-            mock_limiter.acquire.return_value.__exit__ = MagicMock(return_value=False)
-            archives = extractor.get_archives()
+    def test_end_time_em_segundos(self):
+        resultado = _normalizar_partida(PARTIDAS_DO_MES["games"][0], "2025-01")
+        assert resultado["end_time"].isoformat() == "2025-01-07T21:20:00+00:00"
 
-        assert len(archives) == 2
-        assert "2025/01" in archives[0]
-        assert "2025/02" in archives[1]
+    def test_sem_end_time(self):
+        resultado = _normalizar_partida({**PARTIDAS_DO_MES["games"][0], "end_time": None}, "2025-01")
+        assert resultado["end_time"] is None
 
-    @patch("extractors.chess_com_extractor.ChessHttpClient")
-    def test_extract_monthly_games_returns_dataframe(self, MockClient):
-        mock_client_instance = MockClient.return_value
-        mock_client_instance.get.return_value = _make_response(MOCK_GAMES)
 
-        extractor = ChessComExtractor(username="demetriusricon")
-        extractor._client = mock_client_instance
+class TestExtratorChessCom:
+    def test_lista_arquivos_mensais(self, extrator):
+        extrator._cliente.obter.return_value = _resposta(ARQUIVOS_MENSAIS)
 
-        with patch("extractors.chess_com_extractor.chess_com_limiter") as mock_limiter:
-            mock_limiter.acquire.return_value.__enter__ = MagicMock(return_value=None)
-            mock_limiter.acquire.return_value.__exit__ = MagicMock(return_value=False)
-            df = extractor.extract_monthly_games(
-                "https://api.chess.com/pub/player/demetriusricon/games/2025/01"
-            )
+        arquivos = extrator.listar_arquivos_mensais()
 
-        assert not df.empty
-        assert len(df) == 2
-        assert "game_id" in df.columns
-        assert "raw_json" in df.columns
-        assert "end_time" in df.columns
-        assert "source_month" in df.columns
+        assert [a[-7:] for a in arquivos] == ["2025/01", "2025/02"]
 
-    @patch("extractors.chess_com_extractor.ChessHttpClient")
-    def test_extract_returns_empty_on_304(self, MockClient):
-        mock_client_instance = MockClient.return_value
-        mock_client_instance.get.return_value = None  # Simula 304
+    def test_extrai_partidas_do_mes(self, extrator):
+        extrator._cliente.obter.return_value = _resposta(PARTIDAS_DO_MES)
 
-        extractor = ChessComExtractor(username="demetriusricon")
-        extractor._client = mock_client_instance
+        partidas = extrator.extrair_partidas_do_mes(ARQUIVOS_MENSAIS["archives"][0])
 
-        with patch("extractors.chess_com_extractor.chess_com_limiter") as mock_limiter:
-            mock_limiter.acquire.return_value.__enter__ = MagicMock(return_value=None)
-            mock_limiter.acquire.return_value.__exit__ = MagicMock(return_value=False)
-            df = extractor.extract_monthly_games(
-                "https://api.chess.com/pub/player/demetriusricon/games/2025/01"
-            )
+        assert list(partidas["game_id"]) == ["111", "222"]
+        assert set(partidas["source_month"]) == {"2025-01"}
 
-        assert df.empty
+    def test_mes_sem_partidas(self, extrator):
+        extrator._cliente.obter.return_value = _resposta({"games": []})
+        assert extrator.extrair_partidas_do_mes(ARQUIVOS_MENSAIS["archives"][0]).empty

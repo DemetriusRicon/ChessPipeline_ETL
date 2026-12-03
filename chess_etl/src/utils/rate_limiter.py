@@ -1,4 +1,4 @@
-# Garante que apenas uma requisição por vez seja feita a cada provedor
+"""Espaçamento mínimo entre requisições a cada API, para respeitar os limites de uso."""
 
 from __future__ import annotations
 
@@ -10,62 +10,23 @@ from contextlib import contextmanager
 logger = logging.getLogger(__name__)
 
 
-class SerialRateLimiter:
-    """
-    Limiter serial que garante acesso exclusivo a um provedor de API.
-    """
-
-    def __init__(self, min_interval: float = 1.0, name: str = "default") -> None:
-        """
-        Args:
-            min_interval: Intervalo mínimo em segundos entre requisições.
-            name: Nome do limiter para logging.
-        """
-        self._lock = threading.Lock()
-        self._last_request_ts: float = 0.0
-        self._min_interval = min_interval
-        self._name = name
+class LimitadorSerial:
+    def __init__(self, intervalo_minimo: float, nome: str) -> None:
+        self._trava = threading.Lock()
+        self._ultima_requisicao = 0.0
+        self._intervalo_minimo = intervalo_minimo
+        self._nome = nome
 
     @contextmanager
-    def acquire(self):
-        """Context manager que bloqueia até poder fazer a próxima requisição."""
-        with self._lock:
-            now = time.monotonic()
-            elapsed = now - self._last_request_ts
-            wait_time = self._min_interval - elapsed
-
-            if wait_time > 0:
-                logger.debug(
-                    "[RateLimiter:%s] Aguardando %.2fs antes da próxima requisição",
-                    self._name,
-                    wait_time,
-                )
-                time.sleep(wait_time)
-
-            self._last_request_ts = time.monotonic()
-            try:
-                yield
-            finally:
-                pass  # Lock liberado automaticamente pelo with
-
-    def backoff(self, seconds: float = 60.0) -> None:
-        """
-        Força uma pausa completa (para uso após receber 429).
-        Bloqueia outras threads durante a espera.
-        """
-        with self._lock:
-            logger.warning(
-                "[RateLimiter:%s] Backoff de %.0fs iniciado (HTTP 429)",
-                self._name,
-                seconds,
-            )
-            time.sleep(seconds)
-            self._last_request_ts = time.monotonic()
+    def aguardar_vez(self):
+        with self._trava:
+            espera = self._intervalo_minimo - (time.monotonic() - self._ultima_requisicao)
+            if espera > 0:
+                logger.debug("[Limitador:%s] aguardando %.2fs", self._nome, espera)
+                time.sleep(espera)
+            self._ultima_requisicao = time.monotonic()
+            yield
 
 
-# ─── Instâncias globais por provedor ─────────────────────────────────────────
-# Chess.com: sem limite explícito, mas serial e respeito ao TTL de 12h
-chess_com_limiter = SerialRateLimiter(min_interval=0.5, name="chess_com")
-
-# Lichess: 1 req/vez, política serial estrita
-lichess_limiter = SerialRateLimiter(min_interval=1.0, name="lichess")
+limitador_chess_com = LimitadorSerial(intervalo_minimo=0.5, nome="chess_com")
+limitador_lichess = LimitadorSerial(intervalo_minimo=1.0, nome="lichess")

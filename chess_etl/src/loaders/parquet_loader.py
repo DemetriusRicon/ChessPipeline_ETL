@@ -1,12 +1,4 @@
-"""
-Parquet Loader — Bronze Layer.
-
-Salva DataFrames em Parquet com:
-  - Particionamento por YYYY/MM
-  - Schema enforcement via PyArrow
-  - Append incremental (não sobrescreve partições existentes)
-  - Compressão snappy (padrão)
-"""
+"""Gravação das partidas em parquet: um arquivo por plataforma, usuário e mês."""
 
 from __future__ import annotations
 
@@ -20,9 +12,8 @@ import pyarrow.parquet as pq
 
 logger = logging.getLogger(__name__)
 
-# ─── Schemas PyArrow Bronze ───────────────────────────────────────────────────
-
-CHESS_COM_SCHEMA = pa.schema([
+# Os nomes das colunas são o contrato com as tabelas public.raw_* e com o dbt.
+SCHEMA_CHESS_COM = pa.schema([
     pa.field("game_id", pa.string()),
     pa.field("raw_json", pa.string()),
     pa.field("end_time", pa.timestamp("us", tz="UTC")),
@@ -30,101 +21,91 @@ CHESS_COM_SCHEMA = pa.schema([
     pa.field("source_month", pa.string()),
 ])
 
-LICHESS_SCHEMA = pa.schema([
+SCHEMA_LICHESS = pa.schema([
     pa.field("game_id", pa.string()),
     pa.field("raw_json", pa.string()),
     pa.field("ingestion_ts", pa.timestamp("us", tz="UTC")),
 ])
 
-
-def _ensure_dir(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
-
-
-def _df_to_arrow_table(df: pd.DataFrame, schema: pa.Schema) -> pa.Table:
-    """Converte DataFrame para PyArrow Table aplicando o schema Bronze."""
-    # Garante que colunas de timestamp com timezone sejam convertidas corretamente
-    for field in schema:
-        if pa.types.is_timestamp(field.type) and field.name in df.columns:
-            col = pd.to_datetime(df[field.name], utc=True, errors="coerce")
-            df = df.copy()
-            df[field.name] = col
-
-    return pa.Table.from_pandas(df, schema=schema, preserve_index=False)
+COLUNAS_DE_DATA = ("end_time", "ingestion_ts")
+DATA_MINIMA_VALIDA = pd.Timestamp("2000-01-01", tz="UTC")
+DATA_MAXIMA_VALIDA = pd.Timestamp("2100-01-01", tz="UTC")
 
 
-# ─── Funções públicas ─────────────────────────────────────────────────────────
+def limpar_datas_invalidas(df: pd.DataFrame, colunas=COLUNAS_DE_DATA) -> pd.DataFrame:
+    """
+    Datas ilegíveis ou fora de 2000–2099 viram NULL, em vez de derrubar a carga.
+    Cada ocorrência gera um WARNING com o prefixo TIMESTAMP_INVALIDO, para que o
+    problema fique visível no log da task e, depois, como NULL no banco.
+    """
+    df = df.copy()
+    for coluna in colunas:
+        if coluna not in df.columns:
+            continue
+        original = df[coluna]
+        convertida = pd.to_datetime(original, utc=True, errors="coerce")
+        fora_da_faixa = (convertida < DATA_MINIMA_VALIDA) | (convertida >= DATA_MAXIMA_VALIDA)
+        invalida = original.notna() & (convertida.isna() | fora_da_faixa)
 
-def save_games(
+        for indice in df.index[invalida]:
+            valor = original.loc[[indice]]
+            # Uma data absurda não pode ser formatada como data: mostra o número bruto.
+            if pd.api.types.is_datetime64_any_dtype(valor):
+                valor = valor.astype("int64")
+            logger.warning(
+                "TIMESTAMP_INVALIDO | coluna=%s | game_id=%s | valor_original=%s | gravado como NULL",
+                coluna,
+                df.at[indice, "game_id"] if "game_id" in df.columns else "?",
+                valor.iloc[0],
+            )
+
+        df[coluna] = convertida.mask(invalida)
+    return df
+
+
+def _para_tabela_arrow(df: pd.DataFrame, schema: pa.Schema) -> pa.Table:
+    colunas_de_data = [campo.name for campo in schema if pa.types.is_timestamp(campo.type)]
+    return pa.Table.from_pandas(limpar_datas_invalidas(df, colunas_de_data), schema=schema, preserve_index=False)
+
+
+def salvar_partidas(
     df: pd.DataFrame,
-    source_month: str,
+    mes_origem: str,
     schema: pa.Schema,
-    subdir: str,
-    base_path: str | None = None,
-    username: str = "",
+    plataforma: str,
+    pasta_base: str | None = None,
+    usuario: str = "",
 ) -> Path:
     """
-    Salva partidas na Bronze Layer.
-
-    Caminho:
-    {base_path}/{subdir}/{username}/{YYYY}/{MM}/games.parquet
+    Grava em {pasta_base}/{plataforma}/{usuario}/AAAA/MM/games.parquet.
+    Se o arquivo já existe, junta as partidas novas às antigas, sem duplicar game_id.
     """
     if df.empty:
-        logger.info(
-            "DataFrame vazio — nada a salvar para %s/%s.",
-            subdir,
-            source_month,
-        )
+        logger.info("Nada a salvar para %s/%s.", plataforma, mes_origem)
         return Path()
 
-    base = Path(base_path or os.getenv("BRONZE_BASE_PATH", "./data/bronze"))
-    year, month = source_month.split("-")
+    base = Path(pasta_base or os.getenv("BRONZE_BASE_PATH", "./data/bronze"))
+    ano, mes = mes_origem.split("-")
+    pasta_usuario = usuario.lower() if plataforma == "lichess" else usuario
 
-    partition_username = (
-        username.lower() if subdir == "lichess" else username
-    )
+    pasta = base / plataforma / pasta_usuario / ano / mes
+    pasta.mkdir(parents=True, exist_ok=True)
+    arquivo = pasta / "games.parquet"
 
-    out_dir = base / subdir / partition_username / year / month
-    _ensure_dir(out_dir)
-    out_path = out_dir / "games.parquet"
+    tabela = _para_tabela_arrow(df, schema)
 
-    table = _df_to_arrow_table(df, schema)
-
-    if out_path.exists():
+    if arquivo.exists():
         try:
-            existing = pq.read_table(str(out_path))
-            combined = pa.concat_tables([existing, table])
-            combined_df = combined.to_pandas().drop_duplicates(
-                subset=["game_id"]
-            )
-            table = _df_to_arrow_table(combined_df, schema)
-            logger.info(
-                "Append em %s (%d registros únicos)",
-                out_path,
-                len(combined_df),
-            )
-        except Exception as exc:
-            logger.warning(
-                "Não foi possível fazer append devido a conflito de schema (%s). "
-                "Sobrescrevendo arquivo com o novo schema.",
-                exc,
-            )
-            logger.info(
-                "Criando %s (%d registros)",
-                out_path,
-                len(df),
-            )
+            existente = pq.read_table(str(arquivo))
+            juntas = pa.concat_tables([existente, tabela]).to_pandas().drop_duplicates(subset=["game_id"])
+            tabela = _para_tabela_arrow(juntas, schema)
+            logger.info("Append em %s (%d partidas únicas)", arquivo, len(juntas))
+        except Exception as erro:
+            # Arquivo antigo com schema diferente: é substituído pelas partidas novas.
+            # As partidas antigas desse mês continuam em public.raw_*.
+            logger.warning("Schema incompatível em %s (%s). Arquivo será sobrescrito.", arquivo, erro)
     else:
-        logger.info(
-            "Criando %s (%d registros)",
-            out_path,
-            len(df),
-        )
+        logger.info("Criando %s (%d partidas)", arquivo, len(df))
 
-    pq.write_table(table, str(out_path), compression="snappy")
-    logger.info("✅ Parquet salvo: %s", out_path)
-    return out_path
-
-def read_parquet(path: str | Path) -> pd.DataFrame:
-    """Lê um arquivo Parquet da Bronze Layer."""
-    return pq.read_table(str(path)).to_pandas()
+    pq.write_table(tabela, str(arquivo), compression="snappy")
+    return arquivo

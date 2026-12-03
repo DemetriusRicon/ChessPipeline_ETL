@@ -1,15 +1,4 @@
-"""
-Extractor para a Lichess.org API.
-
-Estratégia de token (em ordem de prioridade):
-  1. Airflow Variable 'lichess_api_token'  (produção)
-  2. Variável de ambiente LICHESS_API_TOKEN  (desenvolvimento local)
-
-Fluxo de extração:
-  - Streaming ND-JSON linha a linha (sem buffer total em memória)
-  - Rate limit serial: 1 req/vez, backoff de 60s em 429
-  - Suporte a filtros: max, since, until, perfType, color
-"""
+"""Extração de partidas do Lichess, que entrega uma partida por linha (ND-JSON)."""
 
 from __future__ import annotations
 
@@ -17,39 +6,45 @@ import json
 import logging
 import os
 from datetime import datetime, timezone
-from typing import Generator
+from typing import Iterator
 
 import pandas as pd
 
-from utils.http_client import ChessHttpClient, RateLimitError
-from utils.rate_limiter import lichess_limiter
+from utils.http_client import ClienteHttp, ErroLimiteRequisicoes
+from utils.rate_limiter import limitador_lichess
 
 logger = logging.getLogger(__name__)
 
-LICHESS_BASE = "https://lichess.org"
+URL_BASE_LICHESS = "https://lichess.org"
 
-def _resolve_lichess_token() -> str:
-    """
-    Resolve o token Lichess a partir da Airflow Variable 'lichess_api_token'.
-    Caso falhe ou não esteja disponível, tenta ler a variável de ambiente LICHESS_API_TOKEN.
-    """
-    # Camada 1 — Airflow Variable (produção)
+# Valor de exemplo gravado por versões antigas do airflow-init. Não é um token real.
+TOKENS_DE_EXEMPLO = {"MOCK_LICHESS_TOKEN_REPLACE_ME"}
+
+
+def _token_valido(token: str | None) -> bool:
+    return bool(token and token.strip() and token.strip() not in TOKENS_DE_EXEMPLO)
+
+
+def _resolver_token_lichess() -> str:
+    """Ordem: Airflow Variable 'lichess_api_token' e depois a variável de ambiente LICHESS_API_TOKEN."""
     try:
         from airflow.models import Variable
+
         token = Variable.get("lichess_api_token", default_var=None)
-        if token:
+        if token and not _token_valido(token):
+            logger.warning("Airflow Variable 'lichess_api_token' contém um valor de exemplo — ignorada.")
+        elif token:
             logger.info("Token Lichess carregado via Airflow Variable.")
             return token
     except ImportError:
-        pass  # Airflow não disponível fora do container
-    except Exception as exc:
-        logger.warning("Falha ao ler Airflow Variable: %s", exc)
+        pass
+    except Exception as erro:
+        logger.warning("Falha ao ler Airflow Variable: %s", erro)
 
-    # Camada 2 — Variável de ambiente
-    env_token = os.getenv("LICHESS_API_TOKEN", "").strip()
-    if env_token:
+    token_ambiente = os.getenv("LICHESS_API_TOKEN", "").strip()
+    if _token_valido(token_ambiente):
         logger.info("Token Lichess carregado via variável de ambiente.")
-        return env_token
+        return token_ambiente
 
     raise ValueError(
         "Token Lichess não configurado. "
@@ -57,123 +52,78 @@ def _resolve_lichess_token() -> str:
     )
 
 
-def _normalize_game(raw: dict) -> dict:
-    """
-    Prepara o objeto de partida Lichess (ND-JSON) para o schema Bronze salvando o payload bruto.
-    """
+def _normalizar_partida(partida: dict) -> dict:
+    # O JSON da API é guardado inteiro; os campos são extraídos depois, no dbt.
     return {
-        "game_id": raw.get("id"),
-        "raw_json": json.dumps(raw),
+        "game_id": partida.get("id"),
+        "raw_json": json.dumps(partida),
         "ingestion_ts": datetime.now(tz=timezone.utc),
     }
 
 
-class LichessExtractor:
-    """
-    Extrator de partidas da Lichess.org via streaming ND-JSON.
+def mes_da_partida(json_bruto: str) -> str:
+    """Mês (AAAA-MM, UTC) de início da partida. createdAt vem em MILISSEGUNDOS."""
+    criada_em_ms = json.loads(json_bruto).get("createdAt")
+    momento = (
+        datetime.fromtimestamp(criada_em_ms / 1000, tz=timezone.utc)
+        if criada_em_ms
+        else datetime.now(tz=timezone.utc)
+    )
+    return momento.strftime("%Y-%m")
 
-    O token é resolvido automaticamente:
-      - Em produção (Airflow): via Variable 'lichess_api_token'
-      - Em desenvolvimento: via env LICHESS_API_TOKEN
 
-    Exemplo de uso:
-        extractor = LichessExtractor(username="Demetrius01")
-        df = extractor.extract_games(max_games=500)
-    """
-
-    def __init__(self, username: str = "Demetrius01") -> None:
-        self.username = username
-        self._token = _resolve_lichess_token()
-
-        auth_header = {"Authorization": f"Bearer {self._token}"}
-
-        self._client = ChessHttpClient(
-            base_url=LICHESS_BASE,
-            extra_headers=auth_header,
+class ExtratorLichess:
+    def __init__(self, usuario: str = "Demetrius01") -> None:
+        self.usuario = usuario
+        self._token = _resolver_token_lichess()
+        self._cliente = ClienteHttp(
+            url_base=URL_BASE_LICHESS,
+            cabecalhos_extras={"Authorization": f"Bearer {self._token}"},
         )
 
-    # ── Stream de partidas ────────────────────────────────────────────────────
-    def _stream_games(
-        self,
-        params: dict | None = None,
-    ) -> Generator[dict, None, None]:
-        """
-        Lê o stream ND-JSON linha a linha, sem buffer total em memória.
-        Cada linha é um objeto JSON representando uma partida.
-        """
-        url = f"/api/games/user/{self.username}"
-        headers = {"Accept": "application/x-ndjson"}
+    def _ler_stream_de_partidas(self, parametros: dict) -> Iterator[dict]:
+        # Lê linha a linha: o histórico inteiro não precisa caber na memória.
+        with limitador_lichess.aguardar_vez():
+            with self._cliente.abrir_stream(
+                f"/api/games/user/{self.usuario}",
+                parametros=parametros,
+                cabecalhos_extras={"Accept": "application/x-ndjson"},
+            ) as resposta:
+                if resposta.status_code == 429:
+                    raise ErroLimiteRequisicoes("Limite de requisições do Lichess atingido")
+                resposta.raise_for_status()
 
-        with lichess_limiter.acquire():
-            with self._client.stream_get(url, params=params, extra_headers=headers) as response:
-                if response.status_code == 429:
-                    logger.warning("429 Rate Limit Lichess — falha na extração.")
-                    raise RateLimitError("Rate limit Lichess")
-
-                response.raise_for_status()
-
-                for line in response.iter_lines():
-                    line = line.strip()
-                    if not line:
+                for linha in resposta.iter_lines():
+                    linha = linha.strip()
+                    if not linha:
                         continue
                     try:
-                        yield json.loads(line)
-                    except json.JSONDecodeError as exc:
-                        logger.warning("Linha ND-JSON inválida ignorada: %s | %s", line[:100], exc)
+                        yield json.loads(linha)
+                    except json.JSONDecodeError as erro:
+                        logger.warning("Linha ND-JSON inválida ignorada: %s | %s", linha[:100], erro)
 
-    def extract_games(
-        self,
-        max_games: int = 0,
-        since_ms: int | None = None,
-        until_ms: int | None = None,
-        perf_type: str | None = None,
-        color: str | None = None,
-    ) -> pd.DataFrame:
-        """
-        Extrai partidas do usuário via stream ND-JSON e retorna DataFrame Bronze com JSON bruto.
+    def extrair_partidas(self, desde_ms: int | None = None, ate_ms: int | None = None) -> pd.DataFrame:
+        """Partidas entre desde_ms e ate_ms (milissegundos desde 1970)."""
+        parametros: dict = {"moves": "true", "clocks": "false", "opening": "false"}
+        if desde_ms:
+            parametros["since"] = desde_ms
+        if ate_ms:
+            parametros["until"] = ate_ms
 
-        Args:
-            max_games: Limite de partidas (0 = sem limite).
-            since_ms: Timestamp inicial em milissegundos.
-            until_ms: Timestamp final em milissegundos.
-            perf_type: Filtro por categoria (bullet, blitz, rapid, classical).
-            color: Filtro por cor ('white' | 'black').
-        """
+        registros = []
+        for partida in self._ler_stream_de_partidas(parametros):
+            registros.append(_normalizar_partida(partida))
+            if len(registros) % 100 == 0:
+                logger.info("  → %d partidas lidas...", len(registros))
 
+        logger.info("Stream concluído: %d partidas de '%s'.", len(registros), self.usuario)
+        return pd.DataFrame(registros)
 
-        params: dict = {"moves": "true", "clocks": "false", "opening": "false"}
-        if max_games > 0:
-            params["max"] = max_games
-        if since_ms:
-            params["since"] = since_ms
-        if until_ms:
-            params["until"] = until_ms
-        if perf_type:
-            params["perfType"] = perf_type
-        if color:
-            params["color"] = color
-
-        records = []
-        count = 0
-        for raw_game in self._stream_games(params=params):
-            records.append(_normalize_game(raw_game))
-            count += 1
-            if count % 100 == 0:
-                logger.info("  → %d partidas processadas (streaming)...", count)
-
-        logger.info("Stream concluído: %d partidas extraídas de '%s'.", count, self.username)
-
-        if not records:
-            return pd.DataFrame()
-
-        df = pd.DataFrame(records)
-        return df
-
-    def close(self) -> None:
-        self._client.close()
+    def fechar(self) -> None:
+        self._cliente.fechar()
 
     def __enter__(self):
         return self
 
-    def __exit__(self, *args):
-        self.close()
+    def __exit__(self, *_):
+        self.fechar()

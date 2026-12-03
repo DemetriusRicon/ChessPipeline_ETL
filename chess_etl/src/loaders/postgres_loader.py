@@ -1,82 +1,67 @@
-"""
-Postgres Loader — RAW Layer.
-
-Lê arquivos Parquet da extração e insere em tabelas RAW no PostgreSQL usando SQLAlchemy.
-"""
+"""Carga dos parquets nas tabelas RAW (public.raw_*) do banco Xadrez."""
 import logging
+
 import pandas as pd
 from airflow.hooks.base import BaseHook
-from sqlalchemy import create_engine, text
+from sqlalchemy import bindparam, create_engine, text
+
+from loaders.parquet_loader import limpar_datas_invalidas
 
 logger = logging.getLogger(__name__)
 
-def load_parquet_to_postgres(parquet_paths: list[str], table_name: str, schema: str = "public") -> int:
+ID_CONEXAO_POSTGRES = "chess_postgres_default"
+
+
+def _uri_do_banco() -> str:
+    uri = BaseHook.get_connection(ID_CONEXAO_POSTGRES).get_uri().split("?", 1)[0]
+    for prefixo in ("postgres://", "postgresql://"):
+        if uri.startswith(prefixo):
+            return uri.replace(prefixo, "postgresql+psycopg2://", 1)
+    return uri
+
+
+def carregar_parquets_no_postgres(caminhos: list[str], tabela: str, schema: str = "public") -> int:
     """
-    Lê os caminhos de arquivos parquet informados e faz o 'append' deles no Postgres garantindo idempotência.
+    Carga idempotente: as partidas de cada arquivo são apagadas e reinseridas na
+    mesma transação, então reprocessar um período nunca duplica partidas.
+    Retorna quantas linhas foram carregadas.
     """
-    if not parquet_paths:
-        logger.info("Nenhum arquivo Parquet para carregar na tabela %s", table_name)
+    if not caminhos:
+        logger.info("Nenhum parquet para carregar em %s.%s", schema, tabela)
         return 0
 
-    conn = BaseHook.get_connection("localhost")
-    engine_uri = conn.get_uri()
-    if "?" in engine_uri:
-        engine_uri = engine_uri.split("?", 1)[0]
-        
-    if engine_uri.startswith("postgres://"):
-        engine_uri = engine_uri.replace("postgres://", "postgresql+psycopg2://", 1)
-    elif engine_uri.startswith("postgresql://"):
-        engine_uri = engine_uri.replace("postgresql://", "postgresql+psycopg2://", 1)
-        
-    engine = create_engine(engine_uri)
+    motor = create_engine(_uri_do_banco())
+    apagar_partidas = text(
+        f"DELETE FROM {schema}.{tabela} WHERE game_id IN :ids"
+    ).bindparams(bindparam("ids", expanding=True))
 
-    total_rows = 0
-    for path in parquet_paths:
-        logger.info("Lendo parquet %s", path)
+    total = 0
+    for caminho in caminhos:
+        df = pd.read_parquet(caminho)
+        if df.empty:
+            continue
+
+        # Protege a carga contra arquivos gravados com datas corrompidas.
+        df = limpar_datas_invalidas(df)
+        df = df.dropna(subset=["game_id"]).drop_duplicates(subset=["game_id"], keep="last")
+
+        logger.info("Carregando %d linhas de %s em %s.%s", len(df), caminho, schema, tabela)
         try:
-            df = pd.read_parquet(path)
-            if df.empty:
-                continue
-                
-            logger.info("Carregando %d linhas para %s.%s", len(df), schema, table_name)
-            
-            try:
-                with engine.begin() as connection:
-                    # Garante idempotência deletando registros pré-existentes com o mesmo game_id
-                    game_ids = df["game_id"].dropna().unique().tolist()
-                    if game_ids:
-                        delete_stmt = text(f"DELETE FROM {schema}.{table_name} WHERE game_id = ANY(:game_ids)")
-                        connection.execute(delete_stmt, {"game_ids": game_ids})
-
-                    df.to_sql(
-                        name=table_name,
-                        schema=schema,
-                        con=connection,
-                        if_exists="append",
-                        index=False,
-                        chunksize=1000,
-                        method="multi"
-                    )
-            except Exception as e:
-                logger.warning(
-                    "Erro ao inserir dados na tabela %s.%s (%s). "
-                    "Isso pode indicar um conflito de schema. Recriando tabela...",
-                    schema, table_name, e
+            with motor.begin() as conexao:
+                conexao.execute(apagar_partidas, {"ids": df["game_id"].tolist()})
+                df.to_sql(
+                    name=tabela,
+                    schema=schema,
+                    con=conexao,
+                    if_exists="append",
+                    index=False,
+                    chunksize=1000,
+                    method="multi",
                 )
-                with engine.begin() as connection:
-                    df.to_sql(
-                        name=table_name,
-                        schema=schema,
-                        con=connection,
-                        if_exists="replace",
-                        index=False,
-                        chunksize=1000,
-                        method="multi"
-                    )
-            total_rows += len(df)
-        except Exception as e:
-            logger.error("Erro ao inserir dados de %s: %s", path, e)
+        except Exception:
+            logger.exception("Erro ao carregar %s em %s.%s", caminho, schema, tabela)
             raise
+        total += len(df)
 
-    logger.info("Total de %d linhas inseridas na tabela %s.%s", total_rows, schema, table_name)
-    return total_rows
+    logger.info("Total de %d linhas carregadas em %s.%s", total, schema, tabela)
+    return total

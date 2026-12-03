@@ -23,9 +23,14 @@ logs/
 airflow.db
 
 # dbt
-dbt_chess/target/
-dbt_chess/dbt_packages/
-dbt_chess/.user.yml
+chess_etl/dbt_chess/target/
+chess_etl/dbt_chess/logs/
+chess_etl/dbt_chess/dbt_packages/
+chess_etl/dbt_chess/.user.yml
+chess_etl/dbt_chess_postgres/target/
+chess_etl/dbt_chess_postgres/logs/
+chess_etl/dbt_chess_postgres/dbt_packages/
+*.duckdb
 
 # IDEs
 .vscode/
@@ -39,3 +44,4 @@ Thumbs.db
 .env
 
 .pytest_cache
+chess_etl/dbt_chess_postgres/.user.yml

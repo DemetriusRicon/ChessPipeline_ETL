@@ -1,6 +1,27 @@
 # ♟️ Chess ETL Pipeline
 
-Pipeline ETL para extração de partidas de xadrez das APIs **Chess.com** e **Lichess.org**, com persistência na camada **Bronze (Parquet)**, orquestração via **Apache Airflow**, validação local via **dbt + DuckDB**, e suporte a banco relacional **PostgreSQL** com transformações via **dbt**.
+Pipeline ETL que extrai as partidas de xadrez das APIs **Chess.com** e **Lichess.org**, guarda o JSON bruto em **Parquet**, carrega no **PostgreSQL** (banco `Xadrez`), transforma com **dbt** e serve os gráficos no **Superset**. A orquestração é feita pelo **Apache Airflow**.
+
+---
+
+## Fluxo
+
+```
+Chess.com API ─┐
+               ├─→ parquet (data/bronze, auditoria) ─→ public.raw_*        (Postgres Xadrez)
+Lichess API ───┘                                       ─→ staging.stg_*    (views dbt, histórico completo)
+                                                       ─→ gold.gold_rating_evolution (tabela dbt)
+                                                       ─→ Superset
+```
+
+| Camada | Onde | Quem grava |
+|---|---|---|
+| Parquet | `data/bronze/<plataforma>/<usuário>/YYYY/MM/games.parquet` | Airflow |
+| RAW | `public.raw_chess_com_games`, `public.raw_lichess_games` (uma linha por `game_id`) | Airflow |
+| Staging | `staging.stg_chess_com_games`, `staging.stg_lichess_games` (views) | dbt (`dbt_chess_postgres`) |
+| Gold | `gold.gold_rating_evolution` (recriada a cada execução) | dbt (`dbt_chess_postgres`) |
+
+O projeto `dbt_chess` (DuckDB) lê os parquets direto e serve **só para estudo e conferência**. Ele não roda na DAG.
 
 ---
 
@@ -10,10 +31,10 @@ Pipeline ETL para extração de partidas de xadrez das APIs **Chess.com** e **Li
 |---|---|
 | Orquestração | Apache Airflow 2.9 (Docker) |
 | Extração HTTP | Python + `httpx` (HTTP/2 + gzip) |
-| Bronze Storage (Local) | Parquet (PyArrow + snappy) |
-| Banco de Dados (Destino) | PostgreSQL 15 |
-| Transformação & Validação | dbt-core + dbt-duckdb (DuckDB) / dbt-core + dbt-postgres (PostgreSQL) |
-| Backend Airflow | PostgreSQL 15 |
+| Arquivo bruto | Parquet (PyArrow + snappy) |
+| Banco de destino | PostgreSQL 15 (banco `Xadrez`, conexão Airflow `chess_postgres_default`) |
+| Transformação | dbt-core + dbt-postgres (produção) · dbt-duckdb (estudo) |
+| Visualização | Apache Superset |
 | Containerização | Docker Compose |
 
 ---
@@ -22,37 +43,20 @@ Pipeline ETL para extração de partidas de xadrez das APIs **Chess.com** e **Li
 
 ```
 chess_etl/
-├── dags/                        # DAGs do Airflow
-│   ├── chess_com_dag.py         # ETL mensal Chess.com (Legado/Individual)
-│   ├── lichess_dag.py           # ETL diário Lichess (Legado/Individual)
-│   └── unified_chess_dag.py     # [NOVO] ETL Unificado: Chess.com e Lichess em paralelo para DuckDB e PostgreSQL
+├── dags/
+│   └── unified_chess_dag.py     # DAG única: Chess.com + Lichess → Postgres → dbt
 ├── src/
-│   ├── extractors/
-│   │   ├── chess_com_extractor.py
-│   │   └── lichess_extractor.py
+│   ├── extractors/              # chess_com_extractor.py, lichess_extractor.py
 │   ├── loaders/
-│   │   ├── parquet_loader.py
-│   │   └── postgres_loader.py   # [NOVO] Loader para persistência no PostgreSQL (camada RAW)
-│   └── utils/
-│       ├── http_client.py       # HTTP/2, ETag, retry
-│       └── rate_limiter.py      # Serial rate limiter
-├── dbt_chess/                   # Projeto dbt para DuckDB (armazenamento local parquet)
-│   ├── models/bronze/
-│   │   ├── schema.yml
-│   │   ├── stg_chess_com_games.sql
-│   │   └── stg_lichess_games.sql
-│   └── dbt_project.yml
-├── dbt_chess_postgres/          # [NOVO] Projeto dbt para PostgreSQL (camada RAW/Bronze)
-│   ├── models/bronze/
-│   │   ├── schema.yml
-│   │   ├── stg_chess_com_games.sql
-│   │   └── stg_lichess_games.sql
-│   └── dbt_project.yml
-├── tests/                       # Testes unitários
-├── data/bronze/                 # Bronze Layer Parquet (gerado localmente)
+│   │   ├── parquet_loader.py    # grava parquet; timestamps inválidos viram NULL (log TIMESTAMP_INVALIDO)
+│   │   └── postgres_loader.py   # carga idempotente em public.raw_*
+│   └── utils/                   # http_client.py, rate_limiter.py, validation.py (janela de datas)
+├── sql/raw_tables.sql           # DDL das tabelas RAW (com índice único em game_id)
+├── dbt_chess_postgres/          # PRODUÇÃO: models/staging, models/gold, tests, macros
+├── dbt_chess/                   # ESTUDO: mesmos modelos lendo os parquets com DuckDB
+├── tests/                       # Testes unitários (pytest)
+├── webserver_config.py          # Config do Airflow UI (cookie de sessão próprio)
 ├── docker-compose.yml
-├── Dockerfile
-├── requirements.txt
 └── .env.example
 ```
 
@@ -60,15 +64,14 @@ chess_etl/
 
 ## Setup
 
-### 1. Clonar e configurar variáveis de ambiente
+### 1. Variáveis de ambiente
 
 ```bash
 cp .env.example .env
 ```
 
-Edite `.env` com seu token Lichess (opcional para início) e credenciais do banco:
 ```
-LICHESS_API_TOKEN=seu_token_aqui    # Deixe vazio para usar token mock
+LICHESS_API_TOKEN=lip_seu_token     # obrigatório para o Lichess
 LICHESS_USERNAME=Demetrius01
 CHESS_COM_USERNAME=demetriusricon
 ```
@@ -79,92 +82,64 @@ CHESS_COM_USERNAME=demetriusricon
 docker compose up --build -d
 ```
 
-> O container `airflow-init` cria automaticamente as **Airflow Variables** e conexões com os valores do `.env`.
+O `airflow-init` cria as Airflow Variables a partir do `.env`. Se `LICHESS_API_TOKEN` estiver vazio, a Variable `lichess_api_token` **não é alterada**.
 
-### 3. Acessar o Airflow UI
+### 3. Airflow UI
 
-**URL:** http://localhost:8080  
-**Login:** `admin` / `admin`
-
----
-
-## Token Lichess — 3 camadas de resolução
-
-O sistema resolve o token automaticamente em ordem de prioridade. Eu fiz esse processo pois da pra baixar informações de usuario sem a necessidade usar um toker de API. O Lichess é muito mais completo que o Chess.com .
-
-```
-1. Airflow Variable 'lichess_api_token'   ← PRODUÇÃO (maior prioridade)
-2. Variável de ambiente LICHESS_API_TOKEN ← DESENVOLVIMENTO LOCAL
-3. MOCK_LICHESS_TOKEN_REPLACE_ME          ← TESTES (sem credenciais)
-```
-
-### Para configurar o token real via Airflow UI:
-
-1. Acesse **Admin > Variables** em http://localhost:8080/variable/list/
-2. Edite a variável `lichess_api_token`
-3. Cole seu token da Lichess (obtido em https://lichess.org/account/oauth/token)
-4. Clique em **Save**
-
-> A DAG detectará o token real automaticamente na próxima execução — sem necessidade de reiniciar containers.
+**URL:** http://localhost:8085 · **Login:** `admin` / `admin`
 
 ---
 
-## DAGs
+## Token Lichess
 
-### `Extracao_Chess_Unificado` (`unified_chess_dag.py`)
-Esta é a DAG principal que consolida a execução em paralelo de ambas as plataformas e gerencia a carga tanto para arquivos locais Parquet quanto para o banco relacional PostgreSQL:
+Ordem de resolução:
 
-- **Schedule:** `0 4 * * *` (diariamente às 04:00)
-- **Parâmetros Manuais:** Permite especificar `start_date` e `end_date` no formato `YYYY-MM-DD` para execuções manuais ou backfills via Airflow UI.
-- **Fluxo Chess.com:** 
-  `get_chess_com_archives` ➔ `extract_and_save_chess_com` (salva local em Parquet na camada Bronze)
-  A partir disso, dispara dois fluxos paralelos:
-  1. Local (DuckDB): `run_dbt_bronze_chess_com`
-  2. PostgreSQL (RAW + Bronze): `load_chess_com_to_postgres` ➔ `run_dbt_bronze_chess_com_postgres`
-- **Fluxo Lichess:**
-  `validate_lichess_token` ➔ `extract_stream_lichess` (salva local em Parquet na camada Bronze)
-  A partir disso, dispara dois fluxos paralelos:
-  1. Local (DuckDB): `run_dbt_bronze_lichess`
-  2. PostgreSQL (RAW + Bronze): `load_lichess_to_postgres` ➔ `run_dbt_bronze_lichess_postgres`
+1. Airflow Variable `lichess_api_token`
+2. Variável de ambiente `LICHESS_API_TOKEN`
 
-### `chess_com_etl` (Individual/Legado)
-- **Schedule:** `0 3 1 * *` (1º de cada mês às 03:00)
-- **Fluxo:** `get_player_profile → get_archives → extract_and_save_parquet → run_dbt_bronze`
-- **Output:** `data/bronze/chess_com/demetriusricon/YYYY/MM/games.parquet`
+O placeholder `MOCK_LICHESS_TOKEN_REPLACE_ME` é ignorado. Sem token real, a extração falha com "Token Lichess não configurado". Gere o token em https://lichess.org/account/oauth/token (nenhum escopo é necessário) e coloque-o no `.env` ou em **Admin > Variables**.
 
-### `lichess_etl` (Individual/Legado)
-- **Schedule:** `0 4 * * *` (diariamente às 04:00)
-- **Fluxo:** `validate_token → extract_stream_parquet → run_dbt_bronze`
-- **Output:** `data/bronze/lichess/demetrius01/YYYY/MM/games.parquet`
+---
+
+## DAG `Extracao_Chess_Unificado`
+
+- **Schedule:** `0 4 * * *` (diariamente às 04:00 UTC)
+- **Janela agendada:** os 7 dias até o fim do intervalo da execução. A sobreposição entre execuções é proposital, porque a carga é idempotente.
+- **Execução manual / reprocessamento:** informe `data_inicio` e `data_fim` (`AAAA-MM-DD`). O último dia é incluído por inteiro.
+
+```
+extrair_chess_com ─→ carregar_raw_chess_com ─┐
+                                             ├─→ executar_dbt (staging + gold + testes)
+extrair_lichess   ─→ carregar_raw_lichess   ─┘
+```
+
+O `executar_dbt` só roda se as duas cargas tiverem sucesso. Ele também concede leitura ao papel `mcp_read` (Superset) nos schemas `staging` e `gold`.
 
 ---
 
 ## Airflow Variables
 
-| Variable | Valor Padrão | Descrição |
+| Variable | Valor padrão | Descrição |
 |---|---|---|
-| `lichess_api_token` | `MOCK_LICHESS_TOKEN_REPLACE_ME` | Token da API Lichess |
-| `lichess_username` | `Demetrius01` | Username Lichess |
-| `chess_com_username` | `demetriusricon` | Username Chess.com |
-| `bronze_base_path` | `/opt/airflow/data/bronze` | Caminho Bronze Layer |
-| `historical_months` | `3` | Meses históricos (Chess.com) |
+| `lichess_api_token` | (vazio) | Token da API Lichess |
+| `lichess_username` | `Demetrius01` | Usuário Lichess |
+| `chess_com_username` | `demetriusricon` | Usuário Chess.com |
+| `bronze_base_path` | `/opt/airflow/data/bronze` | Pasta dos parquets |
 
 ---
 
-## Rodar Testes
+## Testes
 
 ```bash
-# Instalar dependências localmente
-pip install -r requirements.txt
-
-# Rodar testes unitários
+# Testes unitários
 pytest tests/ -v
 
-# Rodar testes dbt DuckDB (requer dbt instalado)
-cd dbt_chess && dbt test
+# dbt de produção (Postgres), dentro do container
+docker exec chess_airflow_scheduler dbt build --project-dir /opt/airflow/dbt_chess_postgres --profiles-dir /opt/airflow/dbt_chess_postgres
+# (precisa das variáveis DBT_HOST, DBT_USER, DBT_PASSWORD, DBT_PORT e DBT_DBNAME; a DAG as preenche a partir da conexão)
 
-# Rodar testes dbt PostgreSQL
-cd dbt_chess_postgres && dbt test
+# dbt de estudo (DuckDB, lê os parquets)
+docker exec -w /opt/airflow/dbt_chess chess_airflow_scheduler dbt build --profiles-dir .
 ```
 
 ---
